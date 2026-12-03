@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anil Kaushik <anilkaushikwireless@gmail.com>
+Date: Fri, 27 Nov 2026 03:22:45 +0000
+Subject: [PATCH 531/546] genetlink: Reject joining multicast groups no family
+ owns
+
+genl_bind() checks the GENL_MCAST_CAP_* flags of a group only when a
+family owns it. For a group ID that no family owns, it returns 0, so any
+user can join it.
+
+A family registered later can get that ID, and the socket stays a member:
+nothing checks it again. An unprivileged user can join the free IDs, load
+a family module with CTRL_CMD_GETFAMILY, which calls request_module(),
+and then receive the notifications of a group with
+GENL_MCAST_CAP_NET_ADMIN or GENL_MCAST_CAP_SYS_ADMIN. For example the
+drop_monitor "events" group always gets ID 1, and is free until the
+drop_monitor module is loaded.
+
+Fix by returning -ENOENT from genl_bind() when no family owns the group.
+There are no group flags to check before the family registers, so this
+applies to privileged callers too: a program that joins a fixed ID such
+as NET_DM_GRP_ALERT before the family is loaded no longer gets its
+messages. I don't know of a program that does this. One that resolves
+the family first still joins. Say so in the comments on the static
+IDs.
+
+bind() takes a mask of groups, and most IDs in it can have no owner. Such
+a mask used to work, so keep it working: netlink_bind() skips an ID when
+the bind callback returns -ENOENT, and joins the others. Only genl_bind()
+returns -ENOENT. A skipped ID is not joined, so it is no longer in the
+groups that getsockname() and NETLINK_LIST_MEMBERSHIPS report.
+setsockopt() returns the error, as it asks for one group.
+
+This does not cover a family that is unregistered between the check and
+the point where the membership bit is set. Hitting it needs a
+privileged module unload at the same time, and the capability check
+already has the same window.
+
+Found by the Sashiko review of the gtp multicast group fix. Tested as an
+unprivileged user who joins all free IDs, then loads gtp and
+drop_monitor:
+
+Before:
+  joins: ok=62 EPERM=2
+  gtp/gtp (ID 15): member
+  NET_DM/events (ID 1): member
+
+After:
+  joins: ok=19 ENOENT=43 EPERM=2
+  gtp/gtp (ID 15): not member
+  NET_DM/events (ID 1): not member
+  bind(), an owned group and free IDs: ok, member of the owned group only
+
+genl_bind() was added, with its first capability check, in the commit
+in the Fixes tag.
+
+Link: https://lore.kernel.org/netdev/179324692107.3134.14443689892607921337@kernel.org/
+Fixes: 4d54cc32112d ("mptcp: avoid lock_fast usage in accept path")
+Signed-off-by: Anil Kaushik <anilkaushikwireless@gmail.com>
+Reviewed-by: Nicolas Dichtel <nicolas.dichtel@6wind.com>
+Link: https://patch.msgid.link/20261127032246.2886407-2-anilkaushikwireless@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 6671b690dd5ed47ccc88ef2400e6d2de1e9dc5a2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/linux/netlink.h          | 3 +++
+ include/uapi/linux/net_dropmon.h | 2 ++
+ net/netlink/af_netlink.c         | 6 ++++++
+ net/netlink/genetlink.c          | 5 ++++-
+ 4 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/netlink.h b/include/linux/netlink.h
+index 882e9c1b6c1dc..b4eb873850e75 100644
+--- a/include/linux/netlink.h
++++ b/include/linux/netlink.h
+@@ -48,6 +48,9 @@ struct netlink_kernel_cfg {
+ 	unsigned int	groups;
+ 	unsigned int	flags;
+ 	void		(*input)(struct sk_buff *skb);
++	/* -ENOENT means no one owns the group: bind() skips it and joins the
++	 * others, setsockopt() returns the error.
++	 */
+ 	int		(*bind)(struct net *net, int group);
+ 	void		(*unbind)(struct net *net, int group);
+ 	void            (*release) (struct sock *sk, unsigned long *groups);
+diff --git a/include/uapi/linux/net_dropmon.h b/include/uapi/linux/net_dropmon.h
+index 87cbef48d4c71..4f2fee982c8a7 100644
+--- a/include/uapi/linux/net_dropmon.h
++++ b/include/uapi/linux/net_dropmon.h
+@@ -58,6 +58,8 @@ enum {
+ 
+ /*
+  * Our group identifiers
++ *
++ * The group can be joined only after the NET_DM family is registered.
+  */
+ #define NET_DM_GRP_ALERT 1
+ 
+diff --git a/net/netlink/af_netlink.c b/net/netlink/af_netlink.c
+index 1b88540b56419..9c8bb6e85792f 100644
+--- a/net/netlink/af_netlink.c
++++ b/net/netlink/af_netlink.c
+@@ -1035,6 +1035,12 @@ static int netlink_bind(struct socket *sock, struct sockaddr_unsized *addr,
+ 			err = nlk->netlink_bind(net, group + 1);
+ 			if (!err)
+ 				continue;
++			/* no one owns this group, still join the others */
++			if (err == -ENOENT) {
++				__clear_bit(group, &groups);
++				err = 0;
++				continue;
++			}
+ 			netlink_undo_bind(group, groups, sk);
+ 			return err;
+ 		}
+diff --git a/net/netlink/genetlink.c b/net/netlink/genetlink.c
+index 27f7fd159a07b..b81cc489b7d86 100644
+--- a/net/netlink/genetlink.c
++++ b/net/netlink/genetlink.c
+@@ -85,6 +85,8 @@ static DEFINE_IDR(genl_fam_idr);
+  * cater to that by giving it a static family and group ID.
+  * Bit 18 is marked as already used since the PMCRAID driver
+  * did the same thing as the VFS quota code (maybe copied?)
++ * These IDs can be joined only after the family that owns them
++ * is registered.
+  */
+ static unsigned long mc_group_start = 0x3 | BIT(GENL_ID_CTRL) |
+ 				      BIT(GENL_ID_VFS_DQUOT) |
+@@ -1825,7 +1827,7 @@ static int genl_bind(struct net *net, int group)
+ {
+ 	const struct genl_family *family;
+ 	unsigned int id;
+-	int ret = 0;
++	int ret = -ENOENT;
+ 
+ 	down_read(&cb_lock);
+ 
+@@ -1841,6 +1843,7 @@ static int genl_bind(struct net *net, int group)
+ 			continue;
+ 
+ 		grp = &family->mcgrps[i];
++		ret = 0;
+ 		if ((grp->flags & GENL_MCAST_CAP_NET_ADMIN) &&
+ 		    !ns_capable(net->user_ns, CAP_NET_ADMIN))
+ 			ret = -EPERM;
+-- 
+2.47.3
+

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhiling Zou <zhilinz@nebusec.ai>
+Date: Mon, 7 Sep 2026 20:03:40 +0800
+Subject: [PATCH 543/546] netfilter: xt_IDLETIMER: restrict to init_net
+
+IDLETIMER keeps its timer registry, reference counts, and sysfs files in
+module-global state, while Xtables invokes checkentry and destroy for
+rules in individual network namespaces. A matching label from another
+namespace can therefore reuse and control an existing timer.
+
+The sysfs interface is global and cannot represent per-namespace labels
+with the current target design. Reject IDLETIMER rules outside init_net
+so that global state stays in the namespace it was built for.
+
+Fixes: 0902b469bd25 ("netfilter: xtables: idletimer target implementation")
+Cc: stable@vger.kernel.org
+Reported-by: Vega <vega@nebusec.ai>
+Signed-off-by: Zhiling Zou <zhilinz@nebusec.ai>
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+(cherry picked from commit 9f841ee30156dbfa9c3f4430be49c0ec4a5da6b0)
+[TL: adjusted context for 7.0 xt_IDLETIMER.c]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/netfilter/xt_IDLETIMER.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/net/netfilter/xt_IDLETIMER.c b/net/netfilter/xt_IDLETIMER.c
+index 517106165ad2a..f8de08c26dce4 100644
+--- a/net/netfilter/xt_IDLETIMER.c
++++ b/net/netfilter/xt_IDLETIMER.c
+@@ -28,6 +28,7 @@
+ #include <linux/kobject.h>
+ #include <linux/workqueue.h>
+ #include <linux/sysfs.h>
++#include <net/net_namespace.h>
+ 
+ struct idletimer_tg {
+ 	struct list_head entry;
+@@ -306,6 +307,9 @@ static int idletimer_tg_checkentry(const struct xt_tgchk_param *par)
+ 	struct idletimer_tg_info *info = par->targinfo;
+ 	int ret;
+ 
++	if (!net_eq(par->net, &init_net))
++		return -EOPNOTSUPP;
++
+ 	pr_debug("checkentry targinfo%s\n", info->label);
+ 
+ 	ret = idletimer_tg_helper(info);
+@@ -348,6 +352,9 @@ static int idletimer_tg_checkentry_v1(const struct xt_tgchk_param *par)
+ 	struct idletimer_tg_info_v1 *info = par->targinfo;
+ 	int ret;
+ 
++	if (!net_eq(par->net, &init_net))
++		return -EOPNOTSUPP;
++
+ 	pr_debug("checkentry targinfo%s\n", info->label);
+ 
+ 	if (info->send_nl_msg)
+-- 
+2.47.3
+

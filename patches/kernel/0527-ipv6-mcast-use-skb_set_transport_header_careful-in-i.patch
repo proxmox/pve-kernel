@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Dumazet <edumazet@kernel.org>
+Date: Fri, 13 Nov 2026 13:46:22 +0100
+Subject: [PATCH 527/546] ipv6: mcast: use skb_set_transport_header_careful()
+ in ipv6_mc_check_exthdrs()
+
+commit 425b1fe50b71628299d33faff28057e7fa4c60c7 upstream.
+
+skb->transport_header is a 16-bit offset from skb->head, and U16_MAX is
+reserved as the "not set" value. skb_set_transport_header() silently
+truncates an offset that does not fit.
+
+ipv6_mc_check_exthdrs() stores the offset returned by ipv6_skip_exthdr(),
+which depends on the extension headers found in the packet. Should the
+value be truncated, ipv6_mc_check_icmpv6() and ipv6_mc_check_mld_msg()
+would then validate and parse the MLD message at the wrong place.
+
+Since commit 3744b0964d52 ("ipv6: Implement limits on extension header
+parsing") a single chain is bounded to IP6_MAX_EXT_HDRS_CNT headers
+(24576 bytes), so this needs a large skb->data - skb->head on top of it,
+for instance after several nested decapsulations, each of them possibly
+pulling its own extension header chain. No reproducer was written,
+this is hardening.
+
+Use skb_set_transport_header_careful() and treat such a packet as
+broken (-EINVAL).
+
+Fixes: 9afd85c9e455 ("net: Export IGMP/MLD message validation code")
+Cc: stable@vger.kernel.org
+Signed-off-by: Eric Dumazet <edumazet@kernel.org>
+Reviewed-by: Ido Schimmel <idosch@nvidia.com>
+Link: https://patch.msgid.link/20261113124625.4010206-3-edumazet@kernel.org
+Reviewed-by: Justin Iurman <justin.iurman@gmail.com>
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 97a9846ecdafab72df9c737e444fd6e491381442)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/mcast_snoop.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/net/ipv6/mcast_snoop.c b/net/ipv6/mcast_snoop.c
+index 04d5fcdfa6e00..7abf79815aa23 100644
+--- a/net/ipv6/mcast_snoop.c
++++ b/net/ipv6/mcast_snoop.c
+@@ -56,7 +56,8 @@ static int ipv6_mc_check_exthdrs(struct sk_buff *skb)
+ 	if (nexthdr != IPPROTO_ICMPV6)
+ 		return -ENOMSG;
+ 
+-	skb_set_transport_header(skb, offset);
++	if (!skb_set_transport_header_careful(skb, offset))
++		return -EINVAL;
+ 
+ 	return 0;
+ }
+-- 
+2.47.3
+
