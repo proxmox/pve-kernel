@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hungyu Lin <dennylin0707@gmail.com>
+Date: Tue, 3 Nov 2026 08:34:25 +0000
+Subject: [PATCH 520/546] fuse: clear the old EOF tail before writeback-cache
+ writes
+
+commit d9013d15b9379b323f1bcdfff7e7d96df537268a upstream.
+
+Buffered writeback-cache writes go through iomap_file_buffered_write(),
+but do not clear cached data between the old EOF and the write position.
+If a shared mapping dirtied the tail of the old EOF page, an extending
+write can expose those bytes as file contents instead of zeros. A later
+writeback can also send them to the server.
+
+Clear the gap under the existing inode lock before the buffered write.
+Use the same page-cache cleanup as fuse_perform_write() does for
+write-through writes, leaving the write range itself untouched.
+
+Fixes: 4d99ff8f12eb ("fuse: Turn writeback cache on")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hungyu Lin <dennylin0707@gmail.com>
+Signed-off-by: Miklos Szeredi <mszeredi@redhat.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 38009e49ea9edb420b267d69e26aad0c9b932899)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fuse/file.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/fs/fuse/file.c b/fs/fuse/file.c
+index 8d7abdf05a694..5d625be2191f4 100644
+--- a/fs/fuse/file.c
++++ b/fs/fuse/file.c
+@@ -1517,6 +1517,11 @@ static ssize_t fuse_cache_write_iter(struct kiocb *iocb, struct iov_iter *from)
+ 		written = direct_write_fallback(iocb, from, written,
+ 				fuse_perform_write(iocb, from));
+ 	} else if (writeback) {
++		loff_t old_size = i_size_read(inode);
++
++		if (iocb->ki_pos > old_size)
++			truncate_pagecache_range(inode, old_size, iocb->ki_pos - 1);
++
+ 		/*
+ 		 * Use iomap so that we can do granular uptodate reads
+ 		 * and granular dirty tracking for large folios.
+-- 
+2.47.3
+
