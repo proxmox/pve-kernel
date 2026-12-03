@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kaifeng Wang <kaifengw@google.com>
+Date: Mon, 12 Oct 2026 15:54:20 +0200
+Subject: [PATCH 483/546] net: devmem: check uid and netns in
+ net_devmem_get_binding()
+
+[ Upstream commit 3a82195416fd71fdd6cb4ff80f611ec28073be16 ]
+
+NETDEV_CMD_BIND_TX is unprivileged, and dmabuf binding IDs are allocated
+from a single global xarray. Currently net_devmem_get_binding() looks up
+the binding by ID without checking whether the sending socket belongs to
+the same user or network namespace that created the binding.
+
+Record the creating netlink socket's network namespace and UID on the
+binding, and verify both in net_devmem_get_binding() before checking the
+route destination device. Return -EINVAL on mismatch so callers cannot
+distinguish non-existent IDs from bindings owned by other users.
+
+Fixes: bd61848900bf ("net: devmem: Implement TX path")
+Signed-off-by: Kaifeng Wang <kaifengw@google.com>
+Acked-by: Stanislav Fomichev <sdf@fomichev.me>
+Reviewed-by: Bobby Eshleman <bobbyeshleman@meta.com>
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+[ sashal: Kept this branch's simpler net_devmem_bind_dmabuf() signature, adding nl_sk without the vdev/niov_shift parameters or the netkit bind-device logic, and adjusted the struct hunk context. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 2593dedca98f2fa981dabfb0f63c319f391f3f20)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/devmem.c      | 7 ++++++-
+ net/core/devmem.h      | 5 +++++
+ net/core/netdev-genl.c | 6 ++++--
+ 3 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/net/core/devmem.c b/net/core/devmem.c
+index c84eb683c025b..e5933e4f5585d 100644
+--- a/net/core/devmem.c
++++ b/net/core/devmem.c
+@@ -185,6 +185,7 @@ net_devmem_bind_dmabuf(struct net_device *dev,
+ 		       struct device *dma_dev,
+ 		       enum dma_data_direction direction,
+ 		       unsigned int dmabuf_fd, struct netdev_nl_sock *priv,
++		       const struct sock *nl_sk,
+ 		       struct netlink_ext_ack *extack)
+ {
+ 	struct net_devmem_dmabuf_binding *binding;
+@@ -212,6 +213,8 @@ net_devmem_bind_dmabuf(struct net_device *dev,
+ 	}
+ 
+ 	binding->dev = dev;
++	write_pnet(&binding->net, sock_net(nl_sk));
++	binding->uid = sk_uid(nl_sk);
+ 	xa_init_flags(&binding->bound_rxqs, XA_FLAGS_ALLOC);
+ 
+ 	err = percpu_ref_init(&binding->ref,
+@@ -383,7 +386,9 @@ struct net_devmem_dmabuf_binding *net_devmem_get_binding(struct sock *sk,
+ 	int err = 0;
+ 
+ 	binding = net_devmem_lookup_dmabuf(dmabuf_id);
+-	if (!binding || !binding->tx_vec) {
++	if (!binding || !binding->tx_vec ||
++	    !net_eq(sock_net(sk), read_pnet(&binding->net)) ||
++	    !uid_eq(sk_uid(sk), binding->uid)) {
+ 		err = -EINVAL;
+ 		goto out_err;
+ 	}
+diff --git a/net/core/devmem.h b/net/core/devmem.h
+index 1c5c18581fcb1..84735239f0056 100644
+--- a/net/core/devmem.h
++++ b/net/core/devmem.h
+@@ -10,6 +10,7 @@
+ #ifndef _NET_DEVMEM_H
+ #define _NET_DEVMEM_H
+ 
++#include <net/net_namespace.h>
+ #include <net/netmem.h>
+ #include <net/netdev_netlink.h>
+ 
+@@ -21,6 +22,8 @@ struct net_devmem_dmabuf_binding {
+ 	struct sg_table *sgt;
+ 	struct net_device *dev;
+ 	struct gen_pool *chunk_pool;
++	possible_net_t net;
++	kuid_t uid;
+ 	/* Protect dev */
+ 	struct mutex lock;
+ 
+@@ -88,6 +91,7 @@ net_devmem_bind_dmabuf(struct net_device *dev,
+ 		       struct device *dma_dev,
+ 		       enum dma_data_direction direction,
+ 		       unsigned int dmabuf_fd, struct netdev_nl_sock *priv,
++		       const struct sock *nl_sk,
+ 		       struct netlink_ext_ack *extack);
+ struct net_devmem_dmabuf_binding *net_devmem_lookup_dmabuf(u32 id);
+ void net_devmem_unbind_dmabuf(struct net_devmem_dmabuf_binding *binding);
+@@ -170,6 +174,7 @@ net_devmem_bind_dmabuf(struct net_device *dev,
+ 		       enum dma_data_direction direction,
+ 		       unsigned int dmabuf_fd,
+ 		       struct netdev_nl_sock *priv,
++		       const struct sock *nl_sk,
+ 		       struct netlink_ext_ack *extack)
+ {
+ 	return ERR_PTR(-EOPNOTSUPP);
+diff --git a/net/core/netdev-genl.c b/net/core/netdev-genl.c
+index 77042ac6d0428..d42e4c4d7a7d3 100644
+--- a/net/core/netdev-genl.c
++++ b/net/core/netdev-genl.c
+@@ -1004,7 +1004,8 @@ int netdev_nl_bind_rx_doit(struct sk_buff *skb, struct genl_info *info)
+ 	}
+ 
+ 	binding = net_devmem_bind_dmabuf(netdev, dma_dev, DMA_FROM_DEVICE,
+-					 dmabuf_fd, priv, info->extack);
++					 dmabuf_fd, priv, NETLINK_CB(skb).sk,
++					 info->extack);
+ 	if (IS_ERR(binding)) {
+ 		err = PTR_ERR(binding);
+ 		goto err_rxq_bitmap;
+@@ -1097,7 +1098,8 @@ int netdev_nl_bind_tx_doit(struct sk_buff *skb, struct genl_info *info)
+ 
+ 	dma_dev = netdev_queue_get_dma_dev(netdev, 0);
+ 	binding = net_devmem_bind_dmabuf(netdev, dma_dev, DMA_TO_DEVICE,
+-					 dmabuf_fd, priv, info->extack);
++					 dmabuf_fd, priv, NETLINK_CB(skb).sk,
++					 info->extack);
+ 	if (IS_ERR(binding)) {
+ 		err = PTR_ERR(binding);
+ 		goto err_unlock_netdev;
+-- 
+2.47.3
+
