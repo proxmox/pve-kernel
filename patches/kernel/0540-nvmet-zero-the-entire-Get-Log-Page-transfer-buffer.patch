@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Fri, 6 Nov 2026 23:00:19 +0800
+Subject: [PATCH 540/546] nvmet: zero the entire Get Log Page transfer buffer
+
+commit ad606ae5635b68e324005aaa06421be752619dab upstream.
+
+Several fixed-size Get Log Page handlers copy only the log structure
+and leave the rest of the host buffer untouched.  The transport buffers
+are not zeroed, so a host requesting more bytes than the structure
+receives stale kernel memory.
+
+Zero the entire transfer length before filling the buffer in the
+Supported Log Pages, Commands Supported and Effects, Supported
+Features, Endurance Group, Rotational Media Information and Reservation
+handlers.  For the Error log, also clamp the ring walk to the requested
+length and propagate copy failures instead of completing with success.
+
+The Rotational Media Information handler now accepts a buffer larger
+than its fixed structure.
+
+Fixes: 11ad507784ed ("nvmet: add error log page cmd handler")
+Fixes: 83acb24e6de7 ("nvmet: implement supported log pages")
+Fixes: 0866bf0c3778 ("nvmet: add commands supported and effects log page")
+Fixes: e973c91727d4 ("nvmet: implement supported features log")
+Fixes: 266b652c65b4 ("nvmet: implement endurance groups")
+Fixes: 5fd075cdaf36 ("nvmet: implement rotational media information log")
+Fixes: 5a47c2080a73 ("nvmet: support reservation feature")
+Cc: stable@vger.kernel.org
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 202f3d098bd2908687664555a28edb063c278388)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/admin-cmd.c | 51 ++++++++++++++++++++++++++-------
+ drivers/nvme/target/pr.c        |  6 ++++
+ 2 files changed, 46 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/nvme/target/admin-cmd.c b/drivers/nvme/target/admin-cmd.c
+index 3e30429fdab0c..e6ffbbaee09d9 100644
+--- a/drivers/nvme/target/admin-cmd.c
++++ b/drivers/nvme/target/admin-cmd.c
+@@ -176,16 +176,35 @@ static void nvmet_execute_get_log_page_error(struct nvmet_req *req)
+ {
+ 	struct nvmet_ctrl *ctrl = req->sq->ctrl;
+ 	unsigned long flags;
+-	off_t offset = 0;
++	u32 offset = 0;
++	u32 len;
+ 	u64 slot;
+ 	u64 i;
++	u16 status = 0;
++
++	status = nvmet_zero_sgl(req, 0, req->transfer_len);
++	if (status) {
++		nvmet_req_complete(req, status);
++		return;
++	}
++
++	len = min_t(u32, req->transfer_len,
++		    NVMET_ERROR_LOG_SLOTS * sizeof(struct nvme_error_slot));
+ 
+ 	spin_lock_irqsave(&ctrl->error_lock, flags);
++
++	/*
++	 * The NVMe base specification requires the most recent error to be
++	 * the first log entry, so walk the ring backwards from the slot of
++	 * the last error and stop at the end of the requested buffer.
++	 */
+ 	slot = ctrl->err_counter % NVMET_ERROR_LOG_SLOTS;
+ 
+-	for (i = 0; i < NVMET_ERROR_LOG_SLOTS; i++) {
+-		if (nvmet_copy_to_sgl(req, offset, &ctrl->slots[slot],
+-				sizeof(struct nvme_error_slot)))
++	for (i = 0; i < NVMET_ERROR_LOG_SLOTS &&
++	     offset + sizeof(struct nvme_error_slot) <= len; i++) {
++		status = nvmet_copy_to_sgl(req, offset, &ctrl->slots[slot],
++					   sizeof(struct nvme_error_slot));
++		if (status)
+ 			break;
+ 
+ 		if (slot == 0)
+@@ -195,7 +214,7 @@ static void nvmet_execute_get_log_page_error(struct nvmet_req *req)
+ 		offset += sizeof(struct nvme_error_slot);
+ 	}
+ 	spin_unlock_irqrestore(&ctrl->error_lock, flags);
+-	nvmet_req_complete(req, 0);
++	nvmet_req_complete(req, status);
+ }
+ 
+ static void nvmet_execute_get_supported_log_pages(struct nvmet_req *req)
+@@ -221,7 +240,9 @@ static void nvmet_execute_get_supported_log_pages(struct nvmet_req *req)
+ 	logs->lids[NVME_LOG_RMI] = cpu_to_le32(NVME_LIDS_LSUPP);
+ 	logs->lids[NVME_LOG_RESERVATION] = cpu_to_le32(NVME_LIDS_LSUPP);
+ 
+-	status = nvmet_copy_to_sgl(req, 0, logs, sizeof(*logs));
++	status = nvmet_zero_sgl(req, 0, req->transfer_len);
++	if (!status)
++		status = nvmet_copy_to_sgl(req, 0, logs, sizeof(*logs));
+ 	kfree(logs);
+ out:
+ 	nvmet_req_complete(req, status);
+@@ -303,7 +324,7 @@ static void nvmet_execute_get_log_page_rmi(struct nvmet_req *req)
+ 		goto out;
+ 	}
+ 
+-	if (req->transfer_len != sizeof(*log)) {
++	if (req->transfer_len < sizeof(*log)) {
+ 		status = NVME_SC_SGL_INVALID_DATA | NVME_STATUS_DNR;
+ 		goto out;
+ 	}
+@@ -321,7 +342,9 @@ static void nvmet_execute_get_log_page_rmi(struct nvmet_req *req)
+ 	else
+ 		log->numa = cpu_to_le16(1);
+ 
+-	status = nvmet_copy_to_sgl(req, 0, log, sizeof(*log));
++	status = nvmet_zero_sgl(req, 0, req->transfer_len);
++	if (!status)
++		status = nvmet_copy_to_sgl(req, 0, log, sizeof(*log));
+ 	kfree(log);
+ out:
+ 	nvmet_req_complete(req, status);
+@@ -436,7 +459,9 @@ static void nvmet_execute_get_log_cmd_effects_ns(struct nvmet_req *req)
+ 		goto free;
+ 	}
+ 
+-	status = nvmet_copy_to_sgl(req, 0, log, sizeof(*log));
++	status = nvmet_zero_sgl(req, 0, req->transfer_len);
++	if (!status)
++		status = nvmet_copy_to_sgl(req, 0, log, sizeof(*log));
+ free:
+ 	kfree(log);
+ out:
+@@ -527,7 +552,9 @@ static void nvmet_execute_get_log_page_endgrp(struct nvmet_req *req)
+ 	put_unaligned_le64(host_writes, &log->hwc[0]);
+ 	put_unaligned_le64(data_units_written, &log->duw[0]);
+ copy:
+-	status = nvmet_copy_to_sgl(req, 0, log, sizeof(*log));
++	status = nvmet_zero_sgl(req, 0, req->transfer_len);
++	if (!status)
++		status = nvmet_copy_to_sgl(req, 0, log, sizeof(*log));
+ 	kfree(log);
+ out:
+ 	nvmet_req_complete(req, status);
+@@ -610,7 +637,9 @@ static void nvmet_execute_get_log_page_features(struct nvmet_req *req)
+ 	features->fis[NVME_FEAT_RESV_MASK] =
+ 		cpu_to_le32(NVME_FIS_FSUPP | NVME_FIS_NSCPE);
+ 
+-	status = nvmet_copy_to_sgl(req, 0, features, sizeof(*features));
++	status = nvmet_zero_sgl(req, 0, req->transfer_len);
++	if (!status)
++		status = nvmet_copy_to_sgl(req, 0, features, sizeof(*features));
+ 	kfree(features);
+ out:
+ 	nvmet_req_complete(req, status);
+diff --git a/drivers/nvme/target/pr.c b/drivers/nvme/target/pr.c
+index 1d1c9fa19a7e5..4c7c1e4a1de09 100644
+--- a/drivers/nvme/target/pr.c
++++ b/drivers/nvme/target/pr.c
+@@ -99,6 +99,12 @@ void nvmet_execute_get_log_page_resv(struct nvmet_req *req)
+ 	u64 cur_count;
+ 	u64 next_count;
+ 
++	status = nvmet_zero_sgl(req, 0, req->transfer_len);
++	if (status) {
++		nvmet_req_complete(req, status);
++		return;
++	}
++
+ 	mutex_lock(&log_mgr->lock);
+ 	if (!kfifo_get(&log_mgr->log_queue, &log))
+ 		goto out;
+-- 
+2.47.3
+
