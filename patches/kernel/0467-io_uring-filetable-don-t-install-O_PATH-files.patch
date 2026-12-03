@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Wed, 11 Nov 2026 16:41:26 +0000
+Subject: [PATCH 467/546] io_uring/filetable: don't install O_PATH files
+
+IORING_OP_FADVISE with POSIX_FADV_WILLNEED on a fixed file that was
+opened with O_PATH can dereference a NULL pointer in the readahead code
+of the filesystem.
+
+The opcode handlers are written like the system calls that they mirror,
+which get their file from fdget() and so never see an O_PATH file.
+io_uring has to keep that true for req->file. io_file_get_normal() does,
+with fget(). io_file_get_fixed() checks nothing, so a fixed file table
+must never hold an O_PATH file. The register and update paths take their
+files from fget(). But a direct open, IORING_OP_OPENAT or
+IORING_OP_OPENAT2 with sqe->file_index set, installs the file that
+do_file_open() returns, and io_install_fixed_file() refuses nothing but
+io_uring files.
+
+With O_PATH, do_dentry_open() returns before it calls ->open(), so
+file->private_data stays NULL. generic_fadvise() has no check of its own
+and starts readahead with that file, and fuse_send_readpages(), for one,
+dereferences file->private_data.
+
+The fix used here is to refuse O_PATH files in io_install_fixed_file()
+as well, so that a direct open gives what an open followed by a register
+gives.
+
+A direct open with O_PATH now fails with -EBADF. Until now the slot
+could be turned into a descriptor with IORING_OP_FIXED_FD_INSTALL,
+passed to another ring with IORING_MSG_SEND_FD, and used with
+IORING_OP_FGETXATTR and IORING_OP_FSETXATTR. No program that does so is
+known, and a fixed file can't serve as the directory of a lookup.
+
+Fixes: b9445598d8c6 ("io_uring: openat directly into fixed fd table")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+(cherry picked from commit e49d115878796b7b7f77f821d67b7b2f7ccaf400)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ io_uring/filetable.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/io_uring/filetable.c b/io_uring/filetable.c
+index cb1838c9fc377..f547ab1193b10 100644
+--- a/io_uring/filetable.c
++++ b/io_uring/filetable.c
+@@ -67,6 +67,9 @@ static int io_install_fixed_file(struct io_ring_ctx *ctx, struct file *file,
+ 
+ 	if (io_is_uring_fops(file))
+ 		return -EBADF;
++	/* Registered files come from fget(), which refuses these too */
++	if (file->f_mode & FMODE_PATH)
++		return -EBADF;
+ 	if (!ctx->file_table.data.nr)
+ 		return -ENXIO;
+ 	if (slot_index >= ctx->file_table.data.nr)
+-- 
+2.47.3
+
