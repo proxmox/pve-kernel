@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Wed, 11 Nov 2026 23:00:00 +0100
+Subject: [PATCH 512/546] mm/rmap: fix PTE table overruns during batched unmap
+
+commit d8bbf585893c7868234b71d7e7f32484ed0d8458 upstream.
+
+With a folded PMD, pmd_addr_end() simply returns the supplied end.
+folio_unmap_pte_batch() can therefore walk past the PTE table when
+unmapping a large folio.
+
+Folded PMDs are uncommon, but can occur even on arm64, for example
+with 64K pages and a 42-bit virtual address space.
+
+Use pte_table_clamped_end() to clamp the range to the PTE table and
+VMA boundaries.
+
+Fixes: 354dffd29575 ("mm: support batched unmap for lazyfree large folios during reclamation")
+Cc: stable@vger.kernel.org
+Reported-by: Chris Mason <mason@kernel.org>
+Reviewed-by: Baolin Wang <baolin.wang@linux.alibaba.com>
+Link: https://patch.msgid.link/20261111-pte_table_clamped_end-v1-2-2dbe339c487a@kernel.org
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 736728a48cd50231385d2f9b15c13577138da482)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ mm/rmap.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/mm/rmap.c b/mm/rmap.c
+index 8eecb5dba7729..c1f1657e26365 100644
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -1953,7 +1953,7 @@ static inline unsigned int folio_unmap_pte_batch(struct folio *folio,
+ 		return 1;
+ 
+ 	/* We may only batch within a single VMA and a single page table. */
+-	end_addr = pmd_addr_end(addr, vma->vm_end);
++	end_addr = pte_table_clamped_end(addr, vma->vm_end);
+ 	max_nr = (end_addr - addr) >> PAGE_SHIFT;
+ 
+ 	/* We only support lazyfree or file folios batching for now ... */
+-- 
+2.47.3
+
