@@ -1,3 +1,75 @@
+proxmox-kernel-7.0 (7.0.14-32) trixie; urgency=medium
+
+  * config: disable kexec handover (KHO) by default
+    (CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=n), avoiding phantom CMA scratch
+    reservations that reduced pinnable host memory for guests with PCI
+    passthrough. KHO can still be opted into via the kho=on kernel parameter.
+
+  * mm: fix list corruption and crashes when memory cgroups are created and
+    removed under transparent huge page workloads, PTE page-table overruns in
+    UFFDIO_MOVE and batched rmap scans, stale TLB entries during
+    copy-on-write and reclaim, MADV_FREE data loss on unshared pages, hugetlb
+    mremap races with page migration, and physical memory mapping bounds in
+    generic_access_phys (CVE-2026-99924, CVE-2026-138867).
+
+  * cgroup, block: fix rstat accounting preemption issues and a deadlock in
+    block cgroup QoS configuration (CVE-2026-139143).
+
+  * io_uring: fix a ring teardown use-after-free and prevent O_PATH file
+    descriptors from being installed into fixed file tables.
+
+  * net: remove the obsolete IPV6_ADDRFORM socket option, fix unbounded
+    unaccounted memory allocations in SIT tunnels (CVE-2026-139709), IPv6
+    multipath route insertion locking (CVE-2026-139140), IPv6 defragmentation
+    socket lifetime (CVE-2026-100050), skb checksum crashes
+    (CVE-2026-100052), IP-TFS reassembly panics, xfrm interface warnings with
+    non-IP packets, TCP zerocopy and congestion-control refcount accounting,
+    TCP SO_REUSEPORT bind cache conflicts, MPTCP subflow and netfilter
+    conntrack use-after-free bugs, conntrack master depth and
+    nft_reject/synproxy recursion limits, xt_IDLETIMER network namespace
+    isolation, genetlink multicast group checks, ip6mr info leaks, IPv6
+    multicast uninitialized bytes, XSK TX checksum validation, GSO fraglist
+    checksum fallback, transport header offset hardening in UDPv6, IPv6
+    multicast, Open vSwitch and SCTP, TLS device teardown serialization, and
+    net_devmem binding checks (CVE-2026-139443).
+
+  * Ceph: fix buffer overflows, integer overflows and bounds checks in
+    CephFS and libceph message decoding (CVE-2026-99889, CVE-2026-99890,
+    CVE-2026-99891, CVE-2026-99892, CVE-2026-99896, CVE-2026-99899,
+    CVE-2026-99904).
+
+  * fs: fix FUSE copy_file_range races, bad-inode folio handling, readdirplus
+    NUL names, listxattr limits and stale EOF tail data (CVE-2026-100045,
+    CVE-2026-100047), a virtiofs device-removal use-after-free, SMB2 client
+    signature verification enforcement, ksmbd allowing reads on write-only
+    handles, XFS layout breaks before extent swaps, an ext4 rmdir deadlock
+    and group info out-of-bounds read (CVE-2026-138872, CVE-2026-138873), a
+    btrfs device-removal race, a kernfs open-file use-after-free, ephemeral
+    procfs bind mounts, and statmount, /proc/<pid>/net mountpoint and setns
+    mount namespace issues (CVE-2026-99841, CVE-2026-99844, CVE-2026-99952).
+
+  * storage: require authentication before iSCSI target session
+    reinstatement, zero NVMe target Get Log Page buffers to prevent kernel
+    memory leaks, enforce overflow-safe LBA range checks in the NVMe target
+    file backend, and validate R2T offsets in NVMe over TCP.
+
+  * security: restrict BPF uprobe context register writes to ptrace-writable
+    registers, enforce LSM checks via ns_capable() for PR_SET_SECUREBITS, fix
+    asymmetric key buffer overflows, big_key read crashes, keyctl_chown and
+    keyring lookup/creation credential issues, and AppArmor DFA double-free
+    and profile refcount leaks (CVE-2026-99837, CVE-2026-99838).
+
+  * virtio, vhost, hardware: reject non-power-of-two split virtqueue sizes
+    again, fix a vhost-net busy-poll receive queue check, iommufd memfd pin
+    cleanup, x86 MSI interrupt affinity configuration, and an xhci NULL
+    dereference during URB enqueue.
+
+  * core: require permission to set auxiliary clocks (CVE-2026-99941),
+    restore memcg accounting for SysV message allocations (CVE-2026-100043),
+    and fix a futex requeue-PI warning.
+
+ -- Proxmox Support Team <support@proxmox.com>  Wed, 02 Dec 2026 19:38:00 +0100
+
 proxmox-kernel-7.0 (7.0.14-31) trixie; urgency=medium
 
   * fix #8332: run BPF programs on syscall entry tracepoints, for example the
