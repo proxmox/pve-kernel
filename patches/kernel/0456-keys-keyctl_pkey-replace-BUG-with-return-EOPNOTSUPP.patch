@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mohammed EL Kadiri <med08elkadiri@gmail.com>
+Date: Tue, 24 Nov 2026 11:08:11 -0500
+Subject: [PATCH 456/546] keys: keyctl_pkey: replace BUG with return
+ -EOPNOTSUPP
+
+[ Upstream commit 1b9524250996b1f2f49833a1b2ae21c34e486f85 ]
+
+Replace two BUG() calls in keyctl_pkey_params_get_2() and
+keyctl_pkey_e_d_s() default cases with -EOPNOTSUPP, matching
+the error style already used in these functions.
+
+Signed-off-by: Mohammed EL Kadiri <med08elkadiri@gmail.com>
+Signed-off-by: Jarkko Sakkinen <jarkko@kernel.org>
+Stable-dep-of: bab48a104447 ("KEYS: Protect pkey method checks against type removal")
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 4e2c727a467309c0eac487da2a1c1fef0bebfe8f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/keys/keyctl_pkey.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/security/keys/keyctl_pkey.c b/security/keys/keyctl_pkey.c
+index ba150ee2d4a37..15b6bf6399b59 100644
+--- a/security/keys/keyctl_pkey.c
++++ b/security/keys/keyctl_pkey.c
+@@ -163,7 +163,7 @@ static int keyctl_pkey_params_get_2(const struct keyctl_pkey_params __user *_par
+ 		params->out_len = info.max_sig_size;
+ 		break;
+ 	default:
+-		BUG();
++		return -EOPNOTSUPP;
+ 	}
+ 
+ 	params->in_len  = uparams.in_len;
+@@ -245,7 +245,8 @@ long keyctl_pkey_e_d_s(int op,
+ 		params.op = kernel_pkey_sign;
+ 		break;
+ 	default:
+-		BUG();
++		ret = -EOPNOTSUPP;
++		goto error_params;
+ 	}
+ 
+ 	in = memdup_user(_in, params.in_len);
+-- 
+2.47.3
+

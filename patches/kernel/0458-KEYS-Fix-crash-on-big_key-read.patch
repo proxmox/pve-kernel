@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Henry Martin <bsdhenrymartin@gmail.com>
+Date: Tue, 24 Nov 2026 10:57:59 +0800
+Subject: [PATCH 458/546] KEYS: Fix crash on big_key read
+
+big_key_update() reserves quota with the raw payload length and then
+destroys the old payload before instantiating the new one.  For a payload
+of N < 16 bytes that reserve releases 16-N bytes, so the reserve of 16
+done by generic_key_instantiate() charges them again and can fail with
+-EDQUOT once the payload is already destroyed.  big_key_destroy() keeps
+payload->length but clears path and data, so the key stays positive with
+a stale length that KEYCTL_READ and KEYCTL_REVOKE then follow:
+
+kernel BUG at fs/open.c:1145!
+Oops: invalid opcode: 0000 [#1] SMP KASAN NOPTI
+RIP: 0010:dentry_open+0x7b/0x90
+ big_key_read+0x141/0x280
+
+Instantiate the new payload first and destroy the old one only on success;
+a positive key's reservation is already 16 bytes, so it cannot fail.
+
+This issue was discovered by Tencent CodeBuddy Security.
+
+Cc: stable@vger.kernel.org
+Fixes: b6f61c314649 ("keys: Implement update for the big_key type")
+Signed-off-by: Henry Martin <bsdhenrymartin@gmail.com>
+Reviewed-by: Jarkko Sakkinen <jarkko@kernel.org>
+Reviewed-by: Guicai Ma <maguicai@kylinos.cn>
+Tested-by: Guicai Ma <maguicai@kylinos.cn>
+Link: https://lore.kernel.org/r/20261124025759.39344-1-bsdhenrymartin@gmail.com
+Signed-off-by: Jarkko Sakkinen <jarkko@kernel.org>
+(cherry picked from commit 1bcff832c48d83c5132662bec83bda37f566d8a2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/keys/big_key.c | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/security/keys/big_key.c b/security/keys/big_key.c
+index 268f702df380e..aa3e82ac93ee2 100644
+--- a/security/keys/big_key.c
++++ b/security/keys/big_key.c
+@@ -193,16 +193,24 @@ void big_key_destroy(struct key *key)
+  */
+ int big_key_update(struct key *key, struct key_preparsed_payload *prep)
+ {
++	struct big_key_payload old = { };
++	bool positive = key_is_positive(key);
+ 	int ret;
+ 
+-	ret = key_payload_reserve(key, prep->datalen);
++	if (positive)
++		old = *to_big_key_payload(key->payload);
++
++	ret = generic_key_instantiate(key, prep);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	if (key_is_positive(key))
+-		big_key_destroy(key);
++	if (positive) {
++		if (old.length > BIG_KEY_FILE_THRESHOLD)
++			path_put(&old.path);
++		kfree_sensitive(old.data);
++	}
+ 
+-	return generic_key_instantiate(key, prep);
++	return 0;
+ }
+ 
+ /*
+-- 
+2.47.3
+

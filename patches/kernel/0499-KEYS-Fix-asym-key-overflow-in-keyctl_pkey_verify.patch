@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jarkko Sakkinen <jarkko@kernel.org>
+Date: Mon, 23 Nov 2026 22:54:48 +0200
+Subject: [PATCH 499/546] KEYS: Fix asym key overflow in keyctl_pkey_verify()
+
+While verifying a variable-length signature shorter than info.max_sig_size,
+memdup_user() reads past the end of the caller's _in2 and passes trailing
+bytes to ->asym_verify_signature().
+
+Set params->in2_len to uparams.in2_len in the KEYCTL_PKEY_VERIFY case.
+
+Cc: stable@vger.kernel.org # v7.2+
+Closes: https://sashiko.dev/#/bug/linux-dd9ad2ca-a846-4d0d-89d6-aa262ffd40f1
+Fixes: cb481e59ea6c ("KEYS: fix overflow in keyctl_pkey_params_get_2()")
+Signed-off-by: Jarkko Sakkinen <jarkko@kernel.org>
+(cherry picked from commit 94cd215923495a0e1031b86dc7d246ef3c33cc73)
+[TL: adjusted context for 7.0 keyctl_pkey_params_get_2()]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/keys/keyctl_pkey.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/security/keys/keyctl_pkey.c b/security/keys/keyctl_pkey.c
+index 7c27ad80769d2..3d252df6dfcef 100644
+--- a/security/keys/keyctl_pkey.c
++++ b/security/keys/keyctl_pkey.c
+@@ -161,7 +161,7 @@ static int keyctl_pkey_params_get_2(const struct keyctl_pkey_params __user *_par
+ 		    uparams.in2_len > info.max_sig_size)
+ 			return -EINVAL;
+ 
+-		params->out_len = info.max_sig_size;
++		params->in2_len = uparams.in2_len;
+ 		break;
+ 	default:
+ 		return -EOPNOTSUPP;
+-- 
+2.47.3
+
