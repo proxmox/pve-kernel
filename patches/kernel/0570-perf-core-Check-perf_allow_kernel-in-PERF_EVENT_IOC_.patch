@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dominik Maier <dmnk@google.com>
+Date: Tue, 24 Nov 2026 18:06:11 +0000
+Subject: [PATCH 570/620] perf/core: Check perf_allow_kernel() in
+ PERF_EVENT_IOC_SET_FILTER
+
+Under perf_event_paranoid = 2, an unprivileged caller can open a
+task-scoped counting trace event (including tracepoints and tracefs
+uprobes) with attr.exclude_kernel = 1 and attach trace event filters via
+PERF_EVENT_IOC_SET_FILTER without passing perf_allow_kernel(). Trace
+event filter predicates are parsed by create_filter() and support kernel
+symbol and address matching (such as the .function modifier), exposing
+kernel address information to callers that are not allowed kernel
+profiling.
+
+Require perf_allow_kernel() before applying trace event filters in
+perf_event_set_filter().
+
+Suggested-by: Steven Rostedt <rostedt@goodmis.org>
+Signed-off-by: Dominik Maier <dmnk@google.com>
+Signed-off-by: Peter Zijlstra (Intel) <peterz@infradead.org>
+Signed-off-by: Ingo Molnar <mingo@kernel.org>
+Cc: <stable@vger.kernel.org>
+Link: https://patch.msgid.link/20261124180611.75836-1-dmnk@google.com
+(cherry picked from commit 037a68742191108e996c6138051032c0182a10b4)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/events/core.c | 36 +++++++++++++++++++++---------------
+ 1 file changed, 21 insertions(+), 15 deletions(-)
+
+diff --git a/kernel/events/core.c b/kernel/events/core.c
+index 5f93b84828022..c4cce0f030d1a 100644
+--- a/kernel/events/core.c
++++ b/kernel/events/core.c
+@@ -12182,22 +12182,28 @@ static int perf_event_set_filter(struct perf_event *event, void __user *arg)
+ 
+ #ifdef CONFIG_EVENT_TRACING
+ 	if (perf_event_is_tracing(event)) {
+-		struct perf_event_context *ctx = event->ctx;
++		ret = perf_allow_kernel();
++		if (!ret) {
++			struct perf_event_context *ctx = event->ctx;
+ 
+-		/*
+-		 * Beware, here be dragons!!
+-		 *
+-		 * the tracepoint muck will deadlock against ctx->mutex, but
+-		 * the tracepoint stuff does not actually need it. So
+-		 * temporarily drop ctx->mutex. As per perf_event_ctx_lock() we
+-		 * already have a reference on ctx.
+-		 *
+-		 * This can result in event getting moved to a different ctx,
+-		 * but that does not affect the tracepoint state.
+-		 */
+-		mutex_unlock(&ctx->mutex);
+-		ret = ftrace_profile_set_filter(event, event->attr.config, filter_str);
+-		mutex_lock(&ctx->mutex);
++			/*
++			 * Beware, here be dragons!!
++			 *
++			 * the tracepoint muck will deadlock against ctx->mutex,
++			 * but the tracepoint stuff does not actually need it.
++			 * So temporarily drop ctx->mutex. As per
++			 * perf_event_ctx_lock() we already have a reference on
++			 * ctx.
++			 *
++			 * This can result in event getting moved to a different
++			 * ctx, but that does not affect the tracepoint state.
++			 */
++			mutex_unlock(&ctx->mutex);
++			ret = ftrace_profile_set_filter(event,
++							event->attr.config,
++							filter_str);
++			mutex_lock(&ctx->mutex);
++		}
+ 	} else
+ #endif
+ 	if (has_addr_filter(event))
+-- 
+2.47.3
+

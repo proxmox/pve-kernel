@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wangqing <wangqing7171@gmail.com>
+Date: Wed, 2 Dec 2026 16:53:12 +0800
+Subject: [PATCH 571/620] perf/core: Drop css refcount on
+ perf_cgroup_ensure_storage() failure
+
+perf_cgroup_connect() takes a css refcount with
+css_tryget_online_from_dir().  If perf_cgroup_ensure_storage() fails,
+the function returns without dropping the refcount, so the css is
+never freed and the cgroup cannot be released after rmdir.
+
+Fixes: c2283c9368d4 ("perf/cgroup: Grow per perf_cpu_context heap storage")
+Signed-off-by: wangqing <wangqing7171@gmail.com>
+Signed-off-by: Peter Zijlstra (Intel) <peterz@infradead.org>
+Signed-off-by: Ingo Molnar <mingo@kernel.org>
+Cc: <stable@vger.kernel.org>
+Link: https://patch.msgid.link/20261202085312.3185133-1-wangqing7171@gmail.com
+(cherry picked from commit 5637dd68129a35e0935eda7e7989a86e6d17ff52)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/events/core.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/events/core.c b/kernel/events/core.c
+index c4cce0f030d1a..583db1b412b71 100644
+--- a/kernel/events/core.c
++++ b/kernel/events/core.c
+@@ -1147,8 +1147,10 @@ static inline int perf_cgroup_connect(int fd, struct perf_event *event,
+ 		return PTR_ERR(css);
+ 
+ 	ret = perf_cgroup_ensure_storage(event, css);
+-	if (ret)
++	if (ret) {
++		css_put(css);
+ 		return ret;
++	}
+ 
+ 	cgrp = container_of(css, struct perf_cgroup, css);
+ 	event->cgrp = cgrp;
+-- 
+2.47.3
+

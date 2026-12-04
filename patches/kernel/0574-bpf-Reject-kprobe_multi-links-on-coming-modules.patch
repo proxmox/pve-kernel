@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Thu, 3 Dec 2026 15:26:17 -0500
+Subject: [PATCH 574/620] bpf: Reject kprobe_multi links on coming modules
+
+bpf_kprobe_multi_link_release() hits a use-after-free on struct module
+if a probed module fails to load.
+
+get_modules_for_addrs() pins each probed module with try_module_get(),
+which also succeeds in MODULE_STATE_COMING. But the error paths of
+load_module() and do_init_module() free the module without checking
+refcnt:
+
+    module load                         kprobe_multi link
+    ===========                         =================
+    complete_formation()
+      mod->state = MODULE_STATE_COMING
+                                        bpf_kprobe_multi_link_attach()
+                                          get_modules_for_addrs()
+                                            try_module_get()
+    do_init_module()
+      mod->init() fails
+      free_module()
+                                        bpf_kprobe_multi_link_release()
+                                          module_put()
+                                            /* use after free */
+
+The fix used here is to pin a module only once it is live, as
+btf_try_get_module() does.
+
+Fixes: e22061b2d309 ("bpf: Take module reference on kprobe_multi link")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261203202617.31741-3-mason@kernel.org
+(cherry picked from commit 3d6bc938760f3c228307df6a6e5989d057ed7781)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/bpf_trace.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/trace/bpf_trace.c b/kernel/trace/bpf_trace.c
+index cd4db06594b40..243969b77e36b 100644
+--- a/kernel/trace/bpf_trace.c
++++ b/kernel/trace/bpf_trace.c
+@@ -2703,7 +2703,10 @@ static int get_modules_for_addrs(struct module ***mods, unsigned long *addrs, u3
+ 				skip_add = true;
+ 				break; /* scoped_guard */
+ 			}
+-			if (!try_module_get(mod))
++			/* A failed load frees the module despite references */
++			if (module_is_coming(mod))
++				err = -EBUSY;
++			else if (mod->state != MODULE_STATE_LIVE || !try_module_get(mod))
+ 				err = -EINVAL;
+ 		}
+ 		if (skip_add)
+-- 
+2.47.3
+
