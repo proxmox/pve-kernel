@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linfeng Sun <linfeng.sun.dev@gmail.com>
+Date: Fri, 9 Oct 2026 17:09:12 +0800
+Subject: [PATCH 566/620] vhost-scsi: validate event queue descriptor direction
+
+vhost_get_vq_desc() returns the number of device readable (output) and
+device writable (input) iovec segments. A guest can submit an eventq
+descriptor chain that fills vq->iov with output segments, setting out
+to ARRAY_SIZE(vq->iov) and in to zero.
+
+When the host later queues a vhost-scsi event, vhost_scsi_do_evt_work()
+uses out as the index of the first input segment. This accesses one element
+beyond vq->iov and triggers an array-index-out-of-bounds report. With
+panic_on_warn enabled, the report panics the host.
+
+The event queue accepts device writable buffers only. Reject chains that
+contain output segments or lack an input segment before using out as an
+index. The input check prevents the out-of-bounds access, while the output
+check validates the eventq descriptor direction.
+
+I found the descriptor direction issue myself, though the patch was
+written with AI assistance.  The out-of-bounds read with an
+output-only chain was separately reported by Jia Jia.
+
+Fixes: a6c9af87363c ("tcm_vhost: Add hotplug/hotunplug support")
+Reported-by: Jia Jia <physicalmtea@gmail.com>
+Assisted-by: OpenAI-Codex:GPT-5
+Signed-off-by: Linfeng Sun <linfeng.sun.dev@gmail.com>
+Message-ID: <20261009-fix-arrary-index-out-of-bounds-in-vhost_scsi_complete_events-v2-1-1f7689a54735@gmail.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+(cherry picked from commit 3d8c5b714c186d08c8fe8c8cfd1f9b89525ab067)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/vhost/scsi.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/vhost/scsi.c b/drivers/vhost/scsi.c
+index 119ad75a5abdd..c84521f27e03c 100644
+--- a/drivers/vhost/scsi.c
++++ b/drivers/vhost/scsi.c
+@@ -608,6 +608,16 @@ vhost_scsi_do_evt_work(struct vhost_scsi *vs, struct vhost_scsi_evt *evt)
+ 		return;
+ 	}
+ 
++	/*
++	 * Eventq buffers are device-writable only. A nonzero in count
++	 * guarantees that out is within the bounds of vq->iov.
++	 */
++	if (unlikely(out || !in)) {
++		vq_err(vq, "Invalid event buffer: out %u, in %u\n", out, in);
++		vs->vs_events_missed = true;
++		return;
++	}
++
+ 	if ((vq->iov[out].iov_len != sizeof(struct virtio_scsi_event))) {
+ 		vq_err(vq, "Expecting virtio_scsi_event, got %zu bytes\n",
+ 				vq->iov[out].iov_len);
+-- 
+2.47.3
+

@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Michael S. Tsirkin" <mst@redhat.com>
+Date: Mon, 30 Nov 2026 17:32:00 -0500
+Subject: [PATCH 564/620] vhost: reject used ring batches larger than the ring
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A compliant driver never has more than vq->num buffers in flight at
+once, so a batch accumulated before used->idx advances never exceeds
+vq->num.
+
+Reject used count > vq->num in
+vhost_add_used_n()/vhost_add_used_n_in_order().
+
+Cc: stable@vger.kernel.org
+Reported-by: Seohyeon Maeng <bioloidgp@gmail.com>
+Reported-by: minki@morningstarsec.dev
+Reported-by: YanXin Li <fadouse@pm.me>
+Fixes: e2b3b35eb989 ("vhost_net: batch used ring update in rx")
+Fixes: 4afb52c2af44 ("vhost_net: batch update used ring for datacopy TX")
+Fixes: bfcde6b64769 ("vhost: fix dirty logging for in-order used ring entries")
+Cc: Jason Wang <jasowangio@gmail.com>
+Cc: Eugenio Pérez <eperezma@redhat.com>
+Message-ID: <66327153423e98bd10778bac1f29c26ba633e02a.1796163071.git.mst@redhat.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+(cherry picked from commit 700737df3b825a1b9d0724acfc62b177f1e723df)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/vhost/vhost.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/vhost/vhost.c b/drivers/vhost/vhost.c
+index 5a5a87168a800..b6b293e0d9800 100644
+--- a/drivers/vhost/vhost.c
++++ b/drivers/vhost/vhost.c
+@@ -3125,6 +3125,7 @@ static int vhost_add_used_n_in_order(struct vhost_virtqueue *vq,
+ {
+ 	vring_used_elem_t __user *used;
+ 	u16 old, new = vq->last_used_idx;
++	unsigned int total = 0;
+ 	int start, i;
+ 
+ 	if (!nheads)
+@@ -3133,6 +3134,12 @@ static int vhost_add_used_n_in_order(struct vhost_virtqueue *vq,
+ 	start = vq->last_used_idx & (vq->num - 1);
+ 
+ 	for (i = 0; i < count; i++) {
++		total += nheads[i];
++		if (unlikely(total > vq->num)) {
++			vq_err(vq, "Added %u > %u used heads\n",
++			       total, vq->num);
++			return -EINVAL;
++		}
+ 		if (vhost_put_used(vq, &heads[i], start, 1)) {
+ 			vq_err(vq, "Failed to write used");
+ 			return -EFAULT;
+@@ -3189,6 +3196,11 @@ int vhost_add_used_n(struct vhost_virtqueue *vq, struct vring_used_elem *heads,
+ 	bool in_order = vhost_has_feature(vq, VIRTIO_F_IN_ORDER);
+ 	int r;
+ 
++	if (unlikely(count > vq->num)) {
++		vq_err(vq, "Added %u > %u used entries\n", count, vq->num);
++		return -EINVAL;
++	}
++
+ 	if (!in_order || !nheads)
+ 		r = vhost_add_used_n_ooo(vq, heads, count);
+ 	else
+-- 
+2.47.3
+

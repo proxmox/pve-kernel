@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Michael S. Tsirkin" <mst@redhat.com>
+Date: Mon, 30 Nov 2026 17:14:57 -0500
+Subject: [PATCH 562/620] Revert "vhost: split out-of-order used ring batches
+ at every wrap"
+
+This reverts commit 5570a998b884c988dbe105430d7e2d8e9411e37e.
+
+Commit 5570a998b884 ("vhost: split out-of-order used ring batches at
+every wrap") addressed completion batches larger than the ring on the
+out-of-order path, but did not cover all paths (such as the in-order
+dirty-log replay loop).
+
+Revert it; a follow-up patch will address all paths in a more consistent
+manner.
+
+Cc: stable@vger.kernel.org
+Fixes: 5570a998b884 ("vhost: split out-of-order used ring batches at every wrap")
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+(cherry picked from commit 9842e945a0991c81993ce50926cc5a277ec1e5ba)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/vhost/vhost.c | 15 ++++++---------
+ 1 file changed, 6 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/vhost/vhost.c b/drivers/vhost/vhost.c
+index 622d1e858f2f7..6e72e72c3a178 100644
+--- a/drivers/vhost/vhost.c
++++ b/drivers/vhost/vhost.c
+@@ -3104,21 +3104,18 @@ static int vhost_add_used_n_ooo(struct vhost_virtqueue *vq,
+ 				struct vring_used_elem *heads,
+ 				unsigned count)
+ {
+-	unsigned int n;
+-	int r;
++	int start, n, r;
+ 
+-	do {
+-		unsigned int start = vq->last_used_idx & (vq->num - 1);
+-
+-		n = min(vq->num - start, count);
++	start = vq->last_used_idx & (vq->num - 1);
++	n = vq->num - start;
++	if (n < count) {
+ 		r = __vhost_add_used_n(vq, heads, n);
+ 		if (r < 0)
+ 			return r;
+ 		heads += n;
+ 		count -= n;
+-	} while (count);
+-
+-	return 0;
++	}
++	return __vhost_add_used_n(vq, heads, count);
+ }
+ 
+ static int vhost_add_used_n_in_order(struct vhost_virtqueue *vq,
+-- 
+2.47.3
+
