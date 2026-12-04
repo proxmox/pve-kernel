@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Suyuan Wang <stevewong@hust.edu.cn>
+Date: Sun, 22 Nov 2026 08:17:26 +0000
+Subject: [PATCH 588/620] net: reuseport: honour SO_LOCK_FILTER in
+ SO_DETACH_REUSEPORT_BPF
+
+SO_LOCK_FILTER lets a process lock the filters on a socket before
+handing it to a less privileged one. Once it is set, the existing attach
+and detach paths reject changes to the socket's BPF filters with -EPERM,
+but SO_DETACH_REUSEPORT_BPF does not check SOCK_FILTER_LOCKED. So an
+unprivileged process that receives a locked socket can still remove the
+reuseport program, which then changes how packets and connections are
+spread over the whole reuseport group.
+
+Return -EPERM from reuseport_detach_prog() when the filter is locked,
+like sk_detach_filter() does.
+
+Found with a static analysis tool and checked by hand.
+
+Fixes: 99f3a064bc2e ("bpf: net: Add SO_DETACH_REUSEPORT_BPF")
+Cc: stable@vger.kernel.org
+Co-developed-by: Kaixuan Li <kaixuan.li@ntu.edu.sg>
+Signed-off-by: Kaixuan Li <kaixuan.li@ntu.edu.sg>
+Signed-off-by: Suyuan Wang <stevewong@hust.edu.cn>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261122-reuseport-lock-filter-v1-1-a3e5324c8d55@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 2b63c96c723cad8a69dc01a40789166199c98275)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/sock_reuseport.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/net/core/sock_reuseport.c b/net/core/sock_reuseport.c
+index 9014c36d14bea..466c964a7caea 100644
+--- a/net/core/sock_reuseport.c
++++ b/net/core/sock_reuseport.c
+@@ -726,6 +726,9 @@ int reuseport_detach_prog(struct sock *sk)
+ 	struct sock_reuseport *reuse;
+ 	struct bpf_prog *old_prog;
+ 
++	if (sock_flag(sk, SOCK_FILTER_LOCKED))
++		return -EPERM;
++
+ 	old_prog = NULL;
+ 	spin_lock_bh(&reuseport_lock);
+ 	reuse = rcu_dereference_protected(sk->sk_reuseport_cb,
+-- 
+2.47.3
+

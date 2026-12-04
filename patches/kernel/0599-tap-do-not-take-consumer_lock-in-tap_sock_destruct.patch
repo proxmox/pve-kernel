@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiayi Zhang <zhangjiayi1014@gmail.com>
+Date: Thu, 26 Nov 2026 09:03:06 +0000
+Subject: [PATCH 599/620] tap: do not take consumer_lock in tap_sock_destruct()
+
+syzbot reported an inconsistent lock state for the consumer_lock of the
+ptr_ring of a tap queue:
+
+  WARNING: inconsistent lock state
+  inconsistent {IN-SOFTIRQ-W} -> {SOFTIRQ-ON-W} usage.
+  (&r->consumer_lock#4){+.?.}-{3:3}, at: tap_sock_destruct+0x13b/0x330
+  {IN-SOFTIRQ-W} state was registered at:
+    ptr_ring_consume include/linux/ptr_ring.h:363 [inline]
+    ptr_ring_cleanup include/linux/ptr_ring.h:700 [inline]
+    tap_sock_destruct+0x13b/0x330 drivers/net/tap.c:444
+    __sk_destruct+0x85/0xb70 net/core/sock.c:2386
+    sock_wfree+0x254/0x7f0 net/core/sock.c:2754
+    [...]
+    llc_rcv+0x4d5/0xa70 net/llc/llc_input.c:112
+  Call Trace:
+    tap_sock_destruct+0x13b/0x330 drivers/net/tap.c:444
+    __sk_destruct+0x85/0xb70 net/core/sock.c:2386
+    tap_put_queue drivers/net/tap.c:179 [inline]
+    tap_release+0x2fc/0x450 drivers/net/tap.c:517
+
+tap_sock_destruct() drains the ring with ptr_ring_cleanup(), which takes
+consumer_lock with spin_lock(). The destructor runs in process context
+when tap_release() drops the last reference. It also runs in softirq
+context: skbs sent through the tap file are charged to the socket by
+sock_alloc_send_pskb(), so if some of them are still in flight when the
+file is closed, the socket is destroyed from sock_wfree() when the last
+one is freed, here by llc_rcv().
+
+All other users of the lock run in process context: tap_do_read(),
+tap_poll(), tap_peek_len() and vhost-net's vhost_net_buf_produce() take
+it with spin_lock(), tap_queue_resize() with spin_lock_bh().
+
+This cannot deadlock: a ring that is being destroyed has no other user,
+and lockdep complains because all tap rings share one lock class. When
+the destructor runs, the file and the device have dropped their
+references and the queue was unlinked from the device under RTNL.
+tap_handle_frame() can no longer reach it either: tap_put_queue() waits
+for an RCU grace period, and the dellink paths unregister the rx handler
+before tap_del_queues().
+
+So the destructor does not need the lock. Drain the ring with
+__ptr_ring_consume() and let ptr_ring_cleanup() only free the array.
+Making every user of the lock BH-safe instead would add work to the read
+path of tap and of vhost-net for a ring that nobody else can access.
+
+Tested with lockdep and KASAN, using the syzbot config. The syzbot
+reproducer no longer triggers the report. I also wrote a test that
+closes a macvtap queue while frames are still unread in its ring and
+while frames it sent are held back by netem, so that the destructor
+runs in softirq. It triggers the same report on an unpatched kernel and
+runs clean with this patch. The tap selftest passes, and so does
+tools/virtio/vhost_net_test changed to use a macvtap queue as backend.
+
+Fixes: 362899b8725b ("macvtap: switch to use skb array")
+Reported-by: syzbot+a2220efe757ca2a7358d@syzkaller.appspotmail.com
+Closes: https://syzkaller.appspot.com/bug?extid=a2220efe757ca2a7358d
+Signed-off-by: Jiayi Zhang <zhangjiayi1014@gmail.com>
+Reviewed-by: Shuai Liu <847807867@qq.com>
+Tested-by: Shuai Liu <847807867@qq.com>
+Link: https://patch.msgid.link/20261126090306.3416278-1-zhangjiayi1014@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit b0d3ff0f5a22f6cbe8816815809b2ac6ceac00a1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tap.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/tap.c b/drivers/net/tap.c
+index ff67d99deb39e..13319d833577a 100644
+--- a/drivers/net/tap.c
++++ b/drivers/net/tap.c
+@@ -439,8 +439,12 @@ static void tap_sock_write_space(struct sock *sk)
+ static void tap_sock_destruct(struct sock *sk)
+ {
+ 	struct tap_queue *q = container_of(sk, struct tap_queue, sk);
++	struct sk_buff *skb;
+ 
+-	ptr_ring_cleanup(&q->ring, __skb_array_destroy_skb);
++	/* The ring has no other user left: no need for consumer_lock. */
++	while ((skb = __ptr_ring_consume(&q->ring)))
++		kfree_skb(skb);
++	ptr_ring_cleanup(&q->ring, NULL);
+ }
+ 
+ static int tap_open(struct inode *inode, struct file *file)
+-- 
+2.47.3
+

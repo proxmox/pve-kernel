@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolay Aleksandrov <razor@blackwall.org>
+Date: Thu, 26 Nov 2026 19:30:34 +0200
+Subject: [PATCH 602/620] net: keep skbs that carry a socket out of gro_cells
+ gro
+
+bpf_sk_assign at tc ingress holds a reference on a socket that isn't
+rcu freed such as an established tcp socket, until the receive path
+steals it. ip_rcv_core keeps a prefetched socket so when the assigned
+packet is an ipip, gre or esp packet the socket stays attached after
+decap and their rx paths pass the skb to gro_cells_receive. A socket
+that is rcu freed carries no reference, but if NFQUEUE queues the packet
+__nf_queue takes one and switches the destructor to sock_edemux, so the
+skb owns a reference when it reaches gro_cells_receive as well. GRO merges
+skbs with the same skb->sk into one flow and clears skb->sk and
+skb->destructor of each merged skb without calling the destructor so
+every merged skb leaks a socket ref.
+
+Send skbs that carry a socket to netif_rx instead as gro_cells_receive
+already does for cloned skbs, where each skb is consumed on its own and
+no ref is lost.
+
+This also diverts sock_wfree skbs which GRO can merge when slow_gro
+is set. They only get here via esp software GRO, e.g. from veth in
+napi mode or netdevsim, and those lose GRO.
+
+tun with IFF_NAPI passes sock_wfree skbs to GRO without slow_gro so
+gro_cells could merge skbs from different tun queues and uncharge all of
+their wmem from the aggregate's socket only.
+
+skb->sk shares a cache line with skb->dev that is read at the start of
+gro_cells_receive so the common case adds a single cheap test.
+
+Reproduced with a tcx ingress program on a veth in a receiver netns with
+an ipip tunnel which assigns an established tcp socket to ipip packets.
+The sender sends 32 tcp segments of one flow inside ipip through a netem
+slot qdisc so they are decapsulated in one batch and merged by gro.
+Then the socket is closed and the receiver netns is deleted. The leaked
+socket holds a ref on the netns so it is never torn down and its devices
+are never unregistered:
+
+Before:
+  bpf_sk_assign() calls 32, sk_refcnt 32 after the burst
+  receiver netns deleted, 30s later its veth peer still exists
+
+After:
+  bpf_sk_assign() calls 32, sk_refcnt 1 after the burst
+  receiver netns deleted, its veth peer is gone
+
+The problem was found during reviews of patches that add bpf_sk_assign
+egress support.
+
+Fixes: cf7fbe660f2d ("bpf: Add socket assign support")
+Signed-off-by: Nikolay Aleksandrov <razor@blackwall.org>
+Link: https://patch.msgid.link/20261126173034.1860377-1-razor@blackwall.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 7a3ee12c2009393da41e227e39a6c034a8a9b471)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/gro_cells.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/net/core/gro_cells.c b/net/core/gro_cells.c
+index d8c0a28671201..93bf8e774044d 100644
+--- a/net/core/gro_cells.c
++++ b/net/core/gro_cells.c
+@@ -24,7 +24,8 @@ int gro_cells_receive(struct gro_cells *gcells, struct sk_buff *skb)
+ 
+ 	skb_unset_transport_header(skb);
+ 
+-	if (!gcells->cells || skb_cloned(skb) || netif_elide_gro(dev)) {
++	if (!gcells->cells || skb_cloned(skb) || netif_elide_gro(dev) ||
++	    unlikely(skb->sk)) {
+ 		res = netif_rx(skb);
+ 		goto unlock;
+ 	}
+-- 
+2.47.3
+
