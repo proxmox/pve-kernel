@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Bacik <josef@toxicpanda.com>
+Date: Wed, 28 Oct 2026 10:41:30 -0600
+Subject: [PATCH 622/672] blk-mq: don't trust the cookie in blk_mq_poll()
+
+blk_mq_poll() indexes queue_hw_ctx[] with bio->bi_cookie unchecked. Zone
+write plugging keeps the segment count of a plugged write in
+__bi_nr_segments, which shares a union with the cookie, and clears
+REQ_POLLED, but bio_poll() only looks at the cookie. A plugged polled
+write with more segments than there are hardware queues reads past the
+array. The bio is also SLAB_TYPESAFE_BY_RCU, so a cookie from a bio
+reused for another device can meet the wrong array as well.
+
+Ignore a cookie that is out of range or doesn't name a poll queue.
+
+Fixes: 3e08773c3841 ("block: switch polling to be bio based")
+Fixes: dd291d77cc90 ("block: Introduce zone write plugging")
+Signed-off-by: Josef Bacik <josef@toxicpanda.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Link: https://patch.msgid.link/20261028164415.1262013-28-axboe@kernel.dk
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+(cherry picked from commit 24974185999fd80b676fbe2a6c7a97bbd38aaf3a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ block/blk-mq.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/block/blk-mq.c b/block/blk-mq.c
+index 50024a4a49484..2eedfeec269c0 100644
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -5267,9 +5267,22 @@ static int blk_hctx_poll(struct request_queue *q, struct blk_mq_hw_ctx *hctx,
+ int blk_mq_poll(struct request_queue *q, blk_qc_t cookie,
+ 		struct io_comp_batch *iob, unsigned int flags)
+ {
++	struct blk_mq_hw_ctx *hctx;
++
+ 	if (!blk_mq_can_poll(q))
+ 		return 0;
+-	return blk_hctx_poll(q, q->queue_hw_ctx[cookie], iob, flags);
++
++	/*
++	 * The cookie is no more than a hint. iocb_bio_iopoll() may have read it
++	 * from a bio that was reused for another queue right afterwards, and
++	 * zone write plugging keeps the number of segments in the same field.
++	 */
++	if (cookie >= q->nr_hw_queues)
++		return 0;
++	hctx = q->queue_hw_ctx[cookie];
++	if (hctx->type != HCTX_TYPE_POLL)
++		return 0;
++	return blk_hctx_poll(q, hctx, iob, flags);
+ }
+ 
+ int blk_rq_poll(struct request *rq, struct io_comp_batch *iob,
+-- 
+2.47.3
+

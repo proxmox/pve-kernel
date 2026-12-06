@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Sun, 15 Nov 2026 01:27:58 +0800
+Subject: [PATCH 657/672] nvme: bound the reservation report retry loop
+
+nvme_pr_read_reservation() first reads the reservation status header to
+learn the number of registrants, allocates a buffer of that size, and
+then reads the full status.  If the registrant count changed in between,
+it frees the buffer and jumps back to get_num_regs.  There is no limit on
+the number of retries:
+
+	if (num_regs != get_unaligned_le16(&rse->regctl)) {
+		kfree(rse);
+		goto get_num_regs;
+	}
+
+The count comes from the controller and a target that keeps flipping it
+(possible for a malicious NVMe-oF target) makes the ioctl loop forever.
+Each iteration issues two Reservation Report commands and allocates up
+to struct_size(..., 65535) bytes, and the calling process ends up in an
+uninterruptible loop that cannot be killed.  Daemons that issue this
+ioctl, such as cluster lock managers, get stuck with it.
+
+Allow the retry only a few times and report -EAGAIN when the controller
+still does not provide a consistent report.
+
+Fixes: 28c97ba38ff9 ("nvme: Add pr_ops read_reservation support")
+Cc: stable@vger.kernel.org
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+(cherry picked from commit e02b31c13e4e19e41daee4920f427b3800b7f28d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/host/pr.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/nvme/host/pr.c b/drivers/nvme/host/pr.c
+index fe7dbe2648158..fab3bad2e2e0b 100644
+--- a/drivers/nvme/host/pr.c
++++ b/drivers/nvme/host/pr.c
+@@ -275,7 +275,7 @@ static int nvme_pr_read_reservation(struct block_device *bdev,
+ 		struct pr_held_reservation *resv)
+ {
+ 	struct nvme_reservation_status_ext tmp_rse, *rse;
+-	int ret, i, num_regs;
++	int ret, i, num_regs, retries = 0;
+ 	u32 rse_len;
+ 	bool eds;
+ 
+@@ -305,6 +305,8 @@ static int nvme_pr_read_reservation(struct block_device *bdev,
+ 
+ 	if (num_regs != get_unaligned_le16(&rse->regctl)) {
+ 		kfree(rse);
++		if (++retries >= 3)
++			return -EAGAIN;
+ 		goto get_num_regs;
+ 	}
+ 
+-- 
+2.47.3
+

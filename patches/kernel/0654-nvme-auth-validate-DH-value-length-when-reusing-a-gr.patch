@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Stellman <astellman@stellman-greene.com>
+Date: Mon, 30 Nov 2026 08:01:02 -0500
+Subject: [PATCH 654/672] nvme-auth: validate DH value length when reusing a
+ group
+
+When a DH-HMAC-CHAP challenge names the DH group that's already in use,
+nvme_auth_process_dhchap_challenge() skips the DH value length checks.
+A challenge with an empty DH value for a non-NULL group, or with a DH
+value for the NULL group, then returns 0, even though the same
+challenge for a new group is rejected.
+
+Run the same two checks before reusing the group.
+
+Found with Quality Playbook
+(https://github.com/andrewstellman/quality-playbook).
+
+Fixes: b61775d185a3 ("nvme-auth: Diffie-Hellman key exchange support")
+Reviewed-by: Hannes Reinecke <hare@kernel.org>
+Signed-off-by: Andrew Stellman <astellman@stellman-greene.com>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+(cherry picked from commit 5cce12122887aec39b5b9d289cd058c8c5ca2d16)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/host/auth.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/nvme/host/auth.c b/drivers/nvme/host/auth.c
+index 39e33d9a428d9..7d0c7f597a78d 100644
+--- a/drivers/nvme/host/auth.c
++++ b/drivers/nvme/host/auth.c
+@@ -238,6 +238,19 @@ static int nvme_auth_process_dhchap_challenge(struct nvme_ctrl *ctrl,
+ 
+ 	if (chap->dhgroup_id == data->dhgid &&
+ 	    (data->dhgid == NVME_AUTH_DHGROUP_NULL || chap->dh_tfm)) {
++		if (data->dhgid != NVME_AUTH_DHGROUP_NULL && !dhvlen) {
++			dev_warn(ctrl->device, "qid %d: empty DH value\n",
++				 chap->qid);
++			chap->status = NVME_AUTH_DHCHAP_FAILURE_DHGROUP_UNUSABLE;
++			return -EPROTO;
++		}
++		if (data->dhgid == NVME_AUTH_DHGROUP_NULL && dhvlen) {
++			dev_warn(ctrl->device,
++				 "qid %d: invalid DH value for NULL DH\n",
++				 chap->qid);
++			chap->status = NVME_AUTH_DHCHAP_FAILURE_INCORRECT_PAYLOAD;
++			return -EPROTO;
++		}
+ 		dev_dbg(ctrl->device,
+ 			"qid %d: reuse existing DH group %s\n",
+ 			chap->qid, gid_name);
+-- 
+2.47.3
+

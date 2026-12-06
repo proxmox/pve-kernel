@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guixin Liu <kanie@linux.alibaba.com>
+Date: Wed, 25 Nov 2026 14:14:52 +0800
+Subject: [PATCH 652/672] nvmet: zero the reservation report tail beyond NUMD
+
+The reservation report handler allocates a buffer of 4 * (NUMD + 1)
+bytes and copies it to the command SGL, but the data is sent back to
+the host using the SGL length, which is independent of NUMD. When the
+host supplies a buffer larger than NUMD, the tail beyond the copied
+data is returned uninitialised, leaking kernel heap contents to a
+fabric host.
+
+Zero the SGL tail beyond the transferred data, as the discovery log
+page handler already does.
+
+Fixes: 5a47c2080a73 ("nvmet: support reservation feature")
+Cc: stable@vger.kernel.org
+Signed-off-by: Guixin Liu <kanie@linux.alibaba.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Reviewed-by: Nilay Shroff <nilay@linux.ibm.com>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+(cherry picked from commit 781066b4224d6fab8523720e0689b224c54d3887)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/pr.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/nvme/target/pr.c b/drivers/nvme/target/pr.c
+index 4c7c1e4a1de09..3d7a4a3ed2838 100644
+--- a/drivers/nvme/target/pr.c
++++ b/drivers/nvme/target/pr.c
+@@ -900,6 +900,9 @@ static void nvmet_execute_pr_report(struct nvmet_req *req)
+ 
+ 	put_unaligned_le16(num_ctrls, data->regctl);
+ 	status = nvmet_copy_to_sgl(req, 0, data, num_bytes);
++	if (!status && req->transfer_len > num_bytes)
++		status = nvmet_zero_sgl(req, num_bytes,
++					req->transfer_len - num_bytes);
+ 	kfree(data);
+ out:
+ 	nvmet_req_complete(req, status);
+-- 
+2.47.3
+
