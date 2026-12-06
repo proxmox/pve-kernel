@@ -54,6 +54,7 @@ MODULE_DIRS=$(ZFSDIR)
 DIRS=KERNEL_SRC ZFSDIR MODULES
 
 DSC=proxmox-kernel-$(KERNEL_MAJMIN)_$(DEB_VERSION).dsc
+ORIG_SRC_TAR=proxmox-kernel-$(KERNEL_MAJMIN)_$(KERNEL_VER).orig.tar.xz
 DST_DEB=$(PACKAGE)_$(DEB_VERSION)_$(ARCH).deb
 SIGNED_TEMPLATE_DEB=$(PACKAGE)-signed-template_$(DEB_VERSION)_$(ARCH).deb
 META_DEB=proxmox-kernel-$(KERNEL_MAJMIN)_$(DEB_VERSION)_$(ARCH).deb
@@ -74,11 +75,21 @@ deb: $(DEBS)
 $(META_DEB) $(META_HDR_DEB) $(LINUX_TOOLS_DEB) $(HDR_DEB) $(DST_DEB) &: $(BUILD_DIR).prepared
 	cd $(BUILD_DIR); dpkg-buildpackage --jobs=auto -b -uc -us
 
+.PHONY: dsc
 dsc:
+	rm -rf $(BUILD_DIR) *.prepared $(DSC) proxmox-kernel-$(KERNEL_MAJMIN)_$(KERNEL_VER).orig.tar.* proxmox-kernel-$(KERNEL_MAJMIN)_$(DEB_VERSION).debian.tar.*
 	$(MAKE) $(DSC)
 	lintian $(DSC)
 
-$(DSC): $(BUILD_DIR).prepared
+$(ORIG_SRC_TAR): $(BUILD_DIR).prepared
+	@if test -e $(BUILD_DIR)/.config_mark -o -e $(BUILD_DIR)/$(KERNEL_SRC)_tmp -o -e $(BUILD_DIR)/$(KERNEL_SRC)/.config.old; then \
+	  echo "ERROR: $(BUILD_DIR) already used for a build, run 'make clean' or 'make dsc' first!" >&2; \
+	  exit 1; \
+	fi
+	tar --sort=name -I 'xz -T0' --exclude='$(BUILD_DIR)/debian' -cf $@.tmp $(BUILD_DIR)
+	mv $@.tmp $@
+
+$(DSC): $(ORIG_SRC_TAR) $(BUILD_DIR).prepared
 	cd $(BUILD_DIR); dpkg-buildpackage -S -uc -us -d
 
 sbuild: $(DSC)
