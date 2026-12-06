@@ -110,9 +110,8 @@ debian.prepared: debian
 
 $(KERNEL_SRC).prepared: $(KERNEL_SRC_SUBMODULE) | submodule
 	rm -rf $(BUILD_DIR)/$(KERNEL_SRC) $@
-	mkdir -p $(BUILD_DIR)
-	cp -a $(KERNEL_SRC_SUBMODULE) $(BUILD_DIR)/$(KERNEL_SRC)
-	cd $(BUILD_DIR)/$(KERNEL_SRC); git clean -xdfi
+	mkdir -p $(BUILD_DIR)/$(KERNEL_SRC)
+	git -C $(KERNEL_SRC_SUBMODULE) archive HEAD | tar -xf - -C $(BUILD_DIR)/$(KERNEL_SRC)
 	cd $(BUILD_DIR)/$(KERNEL_SRC); python3 debian/scripts/misc/annotations --arch $(ARCH) --export >../../$(KERNEL_CFG_ORG)
 	cp $(KERNEL_CFG_ORG) $(BUILD_DIR)/$(KERNEL_SRC)/.config
 	sed -i $(BUILD_DIR)/$(KERNEL_SRC)/Makefile -e 's/^EXTRAVERSION.*$$/EXTRAVERSION=$(EXTRAVERSION)/'
@@ -127,12 +126,13 @@ $(KERNEL_SRC).prepared: $(KERNEL_SRC_SUBMODULE) | submodule
 $(MODULES).prepared: $(addsuffix .prepared,$(MODULE_DIRS))
 	touch $@
 
-$(ZFSDIR).prepared: $(ZFSONLINUX_SUBMODULE)
-	rm -rf $(BUILD_DIR)/$(MODULES)/$(ZFSDIR) $(BUILD_DIR)/$(MODULES)/tmp $@
-	mkdir -p $(BUILD_DIR)/$(MODULES)/tmp
-	cp -a $(ZFSONLINUX_SUBMODULE)/* $(BUILD_DIR)/$(MODULES)/tmp
+$(ZFSDIR).prepared: $(ZFSONLINUX_SUBMODULE) | submodule
+	rm -rf $(BUILD_DIR)/$(MODULES)/$(ZFSDIR) $(BUILD_DIR)/$(MODULES)/tmp $(BUILD_DIR)/$(MODULES)/zfs-linux_*.orig.tar.* $@
+	mkdir -p $(BUILD_DIR)/$(MODULES)/tmp/upstream
+	git -C $(ZFSONLINUX_SUBMODULE) archive HEAD | tar -xf - -C $(BUILD_DIR)/$(MODULES)/tmp
+	git -C $(ZFSONLINUX_SUBMODULE)/upstream archive HEAD | tar -xf - -C $(BUILD_DIR)/$(MODULES)/tmp/upstream
 	cd $(BUILD_DIR)/$(MODULES)/tmp; make kernel
-	rm -rf $(BUILD_DIR)/$(MODULES)/tmp
+	rm -rf $(BUILD_DIR)/$(MODULES)/tmp $(BUILD_DIR)/$(MODULES)/zfs-linux_*.orig.tar.*
 	touch $(ZFSDIR).prepared
 
 .PHONY: upload
