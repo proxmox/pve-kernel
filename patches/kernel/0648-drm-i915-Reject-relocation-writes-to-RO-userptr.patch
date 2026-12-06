@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+Date: Thu, 26 Nov 2026 11:44:44 +0200
+Subject: [PATCH 648/672] drm/i915: Reject relocation writes to RO userptr
+
+Read-only userptr BOs shouldn't be allowed to have relocation
+addresses written back to them. Enforce that.
+
+The relocation slow path where this could have happened has been
+in place, reverted and then re-introduced. GPU relocations path
+protected against this via ppGTT flags was also reverted at point.
+
+There's no legimate use-case for this, so instead of trying to track
+which kernel versions were impacted and which not, just outright
+reject with EFAULT on all kernels with RO userptr support.
+
+Reported-by: Zakaria Belkadi <zakaria.belkadi@inria.fr>
+Fixes: 0b100760e3e8 ("drm/i915/userptr: Enable read-only support on gen8+")
+Cc: <stable@vger.kernel.org> # v4.19+
+Cc: Matthew Auld <matthew.william.auld@gmail.com>
+Cc: Jani Nikula <jani.nikula@linux.intel.com>
+Cc: Rodrigo Vivi <rodrigo.vivi@intel.com>
+Cc: Tvrtko Ursulin <tursulin@ursulin.net>
+Signed-off-by: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+Reviewed-by: Tvrtko Ursulin <tvrtko.ursulin@igalia.com>
+Tested-by: Zakaria Belkadi <zakaria.belkadi@inria.fr>
+Link: https://patch.msgid.link/20261126094444.52858-1-joonas.lahtinen@linux.intel.com
+(cherry picked from commit 52d8717d2afd46db583674b1743797f9ddfc5e95)
+Signed-off-by: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+(cherry picked from commit 236c9d89ca546c554ba19ee5b2caa66ec236b0b1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c b/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
+index 79e68e2c9dbfe..783c98f83d151 100644
+--- a/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
+@@ -511,6 +511,10 @@ eb_validate_vma(struct i915_execbuffer *eb,
+ 	if (unlikely(entry->flags & eb->invalid_flags))
+ 		return -EINVAL;
+ 
++	if (unlikely(i915_gem_object_is_readonly(vma->obj) &&
++		     entry->relocation_count))
++		return -EFAULT;
++
+ 	if (unlikely(entry->alignment &&
+ 		     !is_power_of_2_u64(entry->alignment)))
+ 		return -EINVAL;
+-- 
+2.47.3
+

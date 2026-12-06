@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sean Christopherson <seanjc@google.com>
+Date: Fri, 13 Nov 2026 07:50:10 -0800
+Subject: [PATCH 649/672] KVM: x86/mmu: Propagate the return from
+ kvm_zap_all_rmap_sptes() out of __rmap_add()
+
+[ Upstream commit 4e29a0c758a9ef3668f7e52305a6727796ff516b ]
+
+When recycling all rmaps, propagate the result of kvm_zap_all_rmap_sptes()
+out of __rmap_add() instead of unconditionally returning "true", to make it
+more obvious why a TLB flush is required.  Barring a KVM bug elsewhere that
+corrupts the rmaps (mmu_lock is held for write), it's impossible for
+kvm_zap_all_rmap_sptes() to return "false".  And if rmaps are corrupted,
+KVM has far bigger problems then potentially leaving behind stale TLB
+entries.
+
+Assuming there are no egregious, fatals bug elsewhere in KVM, no functional
+change intended.
+
+Signed-off-by: Sean Christopherson <seanjc@google.com>
+Link: https://patch.msgid.link/20261113155010.442816-3-seanjc@google.com
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 2814362a257d83f8665251ac2e47381cbbebfa6d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ arch/x86/kvm/mmu/mmu.c | 7 +++----
+ 1 file changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
+index 992df03f0b442..a2ca1081b14d1 100644
+--- a/arch/x86/kvm/mmu/mmu.c
++++ b/arch/x86/kvm/mmu/mmu.c
+@@ -1713,10 +1713,9 @@ static bool __rmap_add(struct kvm *kvm,
+ 
+ 	if (rmap_count > kvm->stat.max_mmu_rmap_size)
+ 		kvm->stat.max_mmu_rmap_size = rmap_count;
+-	if (rmap_count > RMAP_RECYCLE_THRESHOLD) {
+-		kvm_zap_all_rmap_sptes(kvm, rmap_head);
+-		return true;
+-	}
++	if (rmap_count > RMAP_RECYCLE_THRESHOLD)
++		return kvm_zap_all_rmap_sptes(kvm, rmap_head);
++
+ 	return false;
+ }
+ 
+-- 
+2.47.3
+

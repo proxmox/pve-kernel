@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Thu, 3 Dec 2026 11:31:26 -0500
+Subject: [PATCH 647/672] lib/buildid: Limit the number of ELF notes per parse
+
+parse_build_id() causes a hard lockup if an ELF file's PT_NOTE segments
+are full of empty notes.
+
+The note loop can walk all of p_filesz if those pages are in the page
+cache, and bpf_get_stackid() on a BPF_F_STACK_BUILD_ID map can run it
+in NMI context or with IRQs off. A note with zero n_namesz and n_descsz
+advances the loop by just sizeof(Elf32_Nhdr), and all MAX_PHDR_CNT
+program headers can be PT_NOTE and cover the same range of the file:
+
+    U32_MAX / sizeof(Elf32_Nhdr) = U32_MAX / 12 ~ 358M notes per segment
+    MAX_PHDR_CNT * 358M          = 256 * 358M   ~  92G notes per parse
+
+The fix used here is to cap the number of notes walked per parse, as
+MAX_PHDR_CNT does for program headers.
+
+Fixes: cdbb44f9a74f ("lib/buildid: don't limit .note.gnu.build-id to the first page in ELF")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Signed-off-by: Andrii Nakryiko <andrii@kernel.org>
+Link: https://lore.kernel.org/bpf/20261203163126.48697-5-mason@kernel.org
+(cherry picked from commit 12af212c4ffacd548a78f9383977ce6ad1f7ac42)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ lib/buildid.c | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/lib/buildid.c b/lib/buildid.c
+index 697c6c3a5e59b..d37aab045de8b 100644
+--- a/lib/buildid.c
++++ b/lib/buildid.c
+@@ -11,6 +11,7 @@
+ #define BUILD_ID 3
+ 
+ #define MAX_PHDR_CNT 256
++#define MAX_NOTE_CNT 1024
+ 
+ void freader_init_from_file(struct freader *r, void *buf, u32 buf_sz,
+ 			    struct file *file, bool may_fault)
+@@ -172,7 +173,7 @@ void freader_cleanup(struct freader *r)
+  * identical.
+  */
+ static int parse_build_id(struct freader *r, unsigned char *build_id, __u32 *size,
+-			  loff_t note_off, Elf32_Word note_size)
++			  loff_t note_off, Elf32_Word note_size, u32 *note_cnt)
+ {
+ 	const char note_name[] = "GNU";
+ 	const size_t note_name_sz = sizeof(note_name);
+@@ -184,6 +185,10 @@ static int parse_build_id(struct freader *r, unsigned char *build_id, __u32 *siz
+ 		return -EINVAL;
+ 
+ 	while (note_end - note_off > sizeof(Elf32_Nhdr) + note_name_sz) {
++		/* set upper bound on amount of notes we iterate, over all segments */
++		if (++*note_cnt > MAX_NOTE_CNT)
++			break;
++
+ 		nhdr = freader_fetch(r, note_off, sizeof(Elf32_Nhdr) + note_name_sz);
+ 		if (!nhdr)
+ 			return r->err;
+@@ -226,7 +231,7 @@ static int get_build_id_32(struct freader *r, unsigned char *build_id, __u32 *si
+ {
+ 	const Elf32_Ehdr *ehdr;
+ 	const Elf32_Phdr *phdr;
+-	__u32 phnum, phoff, i;
++	__u32 phnum, phoff, i, note_cnt = 0;
+ 
+ 	ehdr = freader_fetch(r, 0, sizeof(Elf32_Ehdr));
+ 	if (!ehdr)
+@@ -251,7 +256,7 @@ static int get_build_id_32(struct freader *r, unsigned char *build_id, __u32 *si
+ 
+ 		if (phdr->p_type == PT_NOTE &&
+ 		    !parse_build_id(r, build_id, size, READ_ONCE(phdr->p_offset),
+-				    READ_ONCE(phdr->p_filesz)))
++				    READ_ONCE(phdr->p_filesz), &note_cnt))
+ 			return 0;
+ 	}
+ 	return -EINVAL;
+@@ -262,7 +267,7 @@ static int get_build_id_64(struct freader *r, unsigned char *build_id, __u32 *si
+ {
+ 	const Elf64_Ehdr *ehdr;
+ 	const Elf64_Phdr *phdr;
+-	__u32 phnum, i;
++	__u32 phnum, i, note_cnt = 0;
+ 	__u64 phoff;
+ 
+ 	ehdr = freader_fetch(r, 0, sizeof(Elf64_Ehdr));
+@@ -288,7 +293,7 @@ static int get_build_id_64(struct freader *r, unsigned char *build_id, __u32 *si
+ 
+ 		if (phdr->p_type == PT_NOTE &&
+ 		    !parse_build_id(r, build_id, size, READ_ONCE(phdr->p_offset),
+-				    READ_ONCE(phdr->p_filesz)))
++				    READ_ONCE(phdr->p_filesz), &note_cnt))
+ 			return 0;
+ 	}
+ 
+@@ -399,11 +404,12 @@ int build_id_parse_file(struct file *file, unsigned char *build_id, __u32 *size)
+ int build_id_parse_buf(const void *buf, unsigned char *build_id, u32 buf_size)
+ {
+ 	struct freader r;
++	u32 note_cnt = 0;
+ 	int err;
+ 
+ 	freader_init_from_mem(&r, buf, buf_size);
+ 
+-	err = parse_build_id(&r, build_id, NULL, 0, buf_size);
++	err = parse_build_id(&r, build_id, NULL, 0, buf_size, &note_cnt);
+ 
+ 	freader_cleanup(&r);
+ 	return err;
+-- 
+2.47.3
+
