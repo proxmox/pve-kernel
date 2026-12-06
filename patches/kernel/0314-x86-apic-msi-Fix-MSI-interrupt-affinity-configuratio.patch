@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: WeitaoWang-oc <WeitaoWang-oc@zhaoxin.com>
+Date: Sat, 17 Oct 2026 02:10:16 +0800
+Subject: [PATCH] x86/apic/msi: Fix MSI interrupt affinity configuration
+
+commit 068d82afd070beb8ea32c8ee64d685af7d3f36e2 upstream.
+
+The two step update sequence in msi_set_affinity() is required for MSI
+interrupts which cannot be migrated atomically, i.e. devices which do not
+provide MSI masking.
+
+The MSI message update writes address and data registers separately, so such
+a device can raise an interrupt in between, which results in a message built
+from half updated state: a stray interrupt on a stale vector and a possibly
+lost device interrupt.
+
+The update sequence is selected by a per interrupt quirk flag, which is set
+for interrupts which cannot use reservation mode. Reservation mode is only
+enabled for maskable interrupts, i.e. devices which provide MSI-X or
+mask support, so the quirk flag is the inverse of the reservation mode
+bit.
+
+The removal of the quirk flag replaced the flag check with a reservation mode
+check, but dropped the negation of the removed condition:
+
+   - if (!irqd_msi_nomask_quirk(irqd) || ...)
+   + if (!irqd_can_reserve(irqd) || ...)
+
+As the quirk flag is the inverse of the reservation mode bit, the replacement
+inverted the condition and selects the wrong update path for every interrupt:
+non-maskable interrupts take the direct update path again, which reopens the
+race, while maskable interrupts needlessly go through the two step update.
+
+Restore the original condition so that the direct update path is selected when
+reservation mode is enabled, which also matches the comment above the check:
+direct update is possible when the MSI is maskable, which is the case when the
+reservation mode bit is set.
+
+  [ bp: Massage commit message. ]
+
+Fixes: b56ebe7c896d ("x86/apic/msi: Fix misconfigured non-maskable MSI quirk")
+Signed-off-by: Weitao Wang <WeitaoWang-oc@zhaoxin.com>
+Signed-off-by: Borislav Petkov (AMD) <bp@alien8.de>
+Reviewed-by: Koichiro Den <den@valinux.co.jp>
+Acked-by: Thomas Gleixner <tglx@linutronix.de>
+Cc: stable@vger.kernel.org # v6.1+
+Link: https://patch.msgid.link/20261016181016.3850-1-WeitaoWang-oc@zhaoxin.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 0990db590e131d9507565abc4eae1c72af63855c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ arch/x86/kernel/apic/msi.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/x86/kernel/apic/msi.c b/arch/x86/kernel/apic/msi.c
+index 66bc5d3e79db3..da5f44a80313f 100644
+--- a/arch/x86/kernel/apic/msi.c
++++ b/arch/x86/kernel/apic/msi.c
+@@ -62,7 +62,7 @@ msi_set_affinity(struct irq_data *irqd, const struct cpumask *mask, bool force)
+ 	 * - The interrupt is not yet started up
+ 	 * - The new destination CPU is the same as the old destination CPU
+ 	 */
+-	if (!irqd_can_reserve(irqd) ||
++	if (irqd_can_reserve(irqd) ||
+ 	    cfg->vector == old_cfg.vector ||
+ 	    old_cfg.vector == MANAGED_IRQ_SHUTDOWN_VECTOR ||
+ 	    !irqd_is_started(irqd) ||
+-- 
+2.47.3
+

@@ -19,7 +19,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 2 insertions(+)
 
 diff --git a/arch/x86/include/asm/cpufeatures.h b/arch/x86/include/asm/cpufeatures.h
-index b6aac9dd13e0aaa6be474a743cf9773c049df795..2149de96c3ddad5ab5d32f6e59433a7007411033 100644
+index 5b0c40d111091..9fe4b51687082 100644
 --- a/arch/x86/include/asm/cpufeatures.h
 +++ b/arch/x86/include/asm/cpufeatures.h
 @@ -379,6 +379,7 @@
@@ -31,7 +31,7 @@ index b6aac9dd13e0aaa6be474a743cf9773c049df795..2149de96c3ddad5ab5d32f6e59433a70
  #define X86_FEATURE_V_SPEC_CTRL		(15*32+20) /* "v_spec_ctrl" Virtual SPEC_CTRL */
  #define X86_FEATURE_VNMI		(15*32+25) /* "vnmi" Virtual NMI */
 diff --git a/arch/x86/include/asm/svm.h b/arch/x86/include/asm/svm.h
-index 983db6575141df31491aade7f8ba2870f214f6b4..d1dc1ad12630651e0d11599b7eb0d095728975dd 100644
+index 983db6575141d..d1dc1ad126306 100644
 --- a/arch/x86/include/asm/svm.h
 +++ b/arch/x86/include/asm/svm.h
 @@ -242,6 +242,7 @@ struct __attribute__ ((__packed__)) vmcb_control_area {
@@ -42,3 +42,6 @@ index 983db6575141df31491aade7f8ba2870f214f6b4..d1dc1ad12630651e0d11599b7eb0d095
  
  
  #define SVM_TSC_RATIO_RSVD	0xffffff0000000000ULL
+-- 
+2.47.3
+

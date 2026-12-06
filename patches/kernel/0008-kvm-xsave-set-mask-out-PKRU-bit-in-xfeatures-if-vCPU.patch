@@ -78,7 +78,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  3 files changed, 21 insertions(+)
 
 diff --git a/arch/x86/kvm/cpuid.c b/arch/x86/kvm/cpuid.c
-index 8137927e7387ef3a21f026d46be3256c0e721f1f..681df381a54b8d5c855975075ed575947b189ecf 100644
+index a60cc974f53a8..d7c5a6391c981 100644
 --- a/arch/x86/kvm/cpuid.c
 +++ b/arch/x86/kvm/cpuid.c
 @@ -277,6 +277,11 @@ static u64 cpuid_get_supported_xss(struct kvm_vcpu *vcpu)
@@ -94,7 +94,7 @@ index 8137927e7387ef3a21f026d46be3256c0e721f1f..681df381a54b8d5c855975075ed57594
  						       struct kvm_cpuid_entry2 *entry,
  						       unsigned int x86_feature,
 diff --git a/arch/x86/kvm/cpuid.h b/arch/x86/kvm/cpuid.h
-index 039b8e6f40baf77d5d38aefcad6f958203bf780e..d4d5c8c43d5802084e64862cf4288957c067a849 100644
+index 039b8e6f40baf..d4d5c8c43d580 100644
 --- a/arch/x86/kvm/cpuid.h
 +++ b/arch/x86/kvm/cpuid.h
 @@ -62,7 +62,10 @@ int kvm_vcpu_ioctl_get_cpuid2(struct kvm_vcpu *vcpu,
@@ -109,7 +109,7 @@ index 039b8e6f40baf77d5d38aefcad6f958203bf780e..d4d5c8c43d5802084e64862cf4288957
  
  int cpuid_query_maxphyaddr(struct kvm_vcpu *vcpu);
 diff --git a/arch/x86/kvm/x86.c b/arch/x86/kvm/x86.c
-index e9bad4d630a9f3ae68562eb8581cf429ecd965eb..0dc6eea248a87b70f8bbbdca0c5f0f721ed9e638 100644
+index 6b6e5525e2c65..31494a04d8c8c 100644
 --- a/arch/x86/kvm/x86.c
 +++ b/arch/x86/kvm/x86.c
 @@ -5457,6 +5457,19 @@ static int kvm_vcpu_ioctl_x86_set_xsave(struct kvm_vcpu *vcpu,
@@ -132,3 +132,6 @@ index e9bad4d630a9f3ae68562eb8581cf429ecd965eb..0dc6eea248a87b70f8bbbdca0c5f0f72
  	return fpu_copy_uabi_to_guest_fpstate(&vcpu->arch.guest_fpu,
  					      guest_xsave->region,
  					      kvm_caps.supported_xcr0,
+-- 
+2.47.3
+

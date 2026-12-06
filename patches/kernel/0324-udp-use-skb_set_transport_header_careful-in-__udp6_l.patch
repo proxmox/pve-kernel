@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Dumazet <edumazet@kernel.org>
+Date: Fri, 13 Nov 2026 13:46:25 +0100
+Subject: [PATCH] udp: use skb_set_transport_header_careful() in
+ __udp6_lib_err_encap()
+
+commit 02f578b736f1524ed73ef879fb1cf1ba4a875aa4 upstream.
+
+skb->transport_header is a 16-bit offset from skb->head, and U16_MAX is
+reserved as the "not set" value. skb_set_transport_header() silently
+truncates an offset that does not fit.
+
+__udp6_lib_err_encap() stores @offset, computed by icmpv6_notify() from
+the extension headers of the packet embedded in an ICMPv6 error. Should
+the value be truncated, the tunnel encap_err_lookup() and err_handler()
+callbacks would read the UDP header at the wrong place.
+
+Since commit 3744b0964d52 ("ipv6: Implement limits on extension header
+parsing") a single chain is bounded to IP6_MAX_EXT_HDRS_CNT headers
+(24576 bytes), so this needs a large skb->data - skb->head on top of it,
+for instance after several nested decapsulations, each of them possibly
+pulling its own extension header chain, since @offset is relative to
+the IPv6 header embedded in the ICMPv6 error. No reproducer was written,
+this is hardening.
+
+Use skb_set_transport_header_careful() and return an error if the
+offset can not be stored, in which case udpv6_err() ignores the
+ICMPv6 error. Do this before changing the network header, so that
+nothing has to be restored on failure.
+
+Fixes: a36e185e8c85 ("udp: Handle ICMP errors for tunnels with same destination port on both endpoints")
+Cc: stable@vger.kernel.org
+Signed-off-by: Eric Dumazet <edumazet@kernel.org>
+Reviewed-by: Stefano Brivio <sbrivio@redhat.com>
+Link: https://patch.msgid.link/20261113124625.4010206-6-edumazet@kernel.org
+Reviewed-by: Justin Iurman <justin.iurman@gmail.com>
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 1a50e4e99296ded4b79e680e77d7d2b1657f9ae2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/udp.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/net/ipv6/udp.c b/net/ipv6/udp.c
+index 9d0cb7042c686..4d83011439514 100644
+--- a/net/ipv6/udp.c
++++ b/net/ipv6/udp.c
+@@ -662,12 +662,13 @@ static struct sock *__udp6_lib_err_encap(struct net *net,
+ 	network_offset = skb_network_offset(skb);
+ 	transport_offset = skb_transport_offset(skb);
+ 
++	/* Transport header needs to point to the UDP header */
++	if (unlikely(!skb_set_transport_header_careful(skb, offset)))
++		return ERR_PTR(-EINVAL);
++
+ 	/* Network header needs to point to the outer IPv6 header inside ICMP */
+ 	skb_reset_network_header(skb);
+ 
+-	/* Transport header needs to point to the UDP header */
+-	skb_set_transport_header(skb, offset);
+-
+ 	if (sk) {
+ 		up = udp_sk(sk);
+ 
+-- 
+2.47.3
+

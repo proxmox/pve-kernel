@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiale Yao <yaojiale02@163.com>
+Date: Sat, 26 Sep 2026 19:11:50 +0800
+Subject: [PATCH] RDMA/mlx4: Do not allow the user to write to the clock page
+
+[ Upstream commit 33db1d9683b8fb00bc233d0bea093e694ed9afc5 ]
+
+mlx4_ib_mmap() maps the internal clock page to userspace through
+rdma_user_mmap_io(), which does not restrict write access. Userspace can
+request PROT_WRITE directly, or upgrade a read-only mapping later with
+mprotect() because VM_MAYWRITE remains set.
+
+Reject VM_WRITE, VM_EXEC and clear VM_MAYWRITE, applying the same read-only
+policy as commit c660133c339f ("RDMA/mlx5: Do not allow the user to write to the
+clock page"). The rdma-core mlx4 provider requests this mapping with
+PROT_READ, so its existing behavior is unchanged.
+
+Fixes: 52033cfb5aab ("IB/mlx4: Add mmap call to map the hardware clock")
+Signed-off-by: Jiale Yao <yaojiale02@163.com>
+Link: https://patch.msgid.link/20260926111150.3197004-1-yaojiale02@163.com
+Signed-off-by: Leon Romanovsky <leon@kernel.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 1583a947182cb538246e3fa217e74dfcc52b6686)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/infiniband/hw/mlx4/main.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/infiniband/hw/mlx4/main.c b/drivers/infiniband/hw/mlx4/main.c
+index 63360c5a73c77..c7f5f982ca51e 100644
+--- a/drivers/infiniband/hw/mlx4/main.c
++++ b/drivers/infiniband/hw/mlx4/main.c
+@@ -1175,6 +1175,10 @@ static int mlx4_ib_mmap(struct ib_ucontext *context, struct vm_area_struct *vma)
+ 		struct mlx4_clock_params params;
+ 		int ret;
+ 
++		if (vma->vm_flags & (VM_WRITE | VM_EXEC))
++			return -EPERM;
++		vm_flags_clear(vma, VM_MAYWRITE);
++
+ 		ret = mlx4_get_internal_clock_params(dev->dev, &params);
+ 		if (ret)
+ 			return ret;
+-- 
+2.47.3
+

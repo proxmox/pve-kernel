@@ -37,7 +37,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  10 files changed, 68 insertions(+), 63 deletions(-)
 
 diff --git a/arch/x86/include/asm/kvm_host.h b/arch/x86/include/asm/kvm_host.h
-index ad22f6110ebd149bc2284594471692344c1d978b..143c38b3f8eae56e2809117b2771de15132c92a1 100644
+index ad22f6110ebd1..143c38b3f8eae 100644
 --- a/arch/x86/include/asm/kvm_host.h
 +++ b/arch/x86/include/asm/kvm_host.h
 @@ -329,11 +329,11 @@ struct kvm_kernel_irq_routing_entry;
@@ -91,7 +91,7 @@ index ad22f6110ebd149bc2284594471692344c1d978b..143c38b3f8eae56e2809117b2771de15
  	u64 *pae_root;
  	u64 *pml4_root;
 diff --git a/arch/x86/kvm/mmu.h b/arch/x86/kvm/mmu.h
-index a222d9b4e621bd5385b1eaf18323765434910c17..a882352f20e7e6fb39a72278d8371874f9dbde4f 100644
+index a222d9b4e621b..a882352f20e7e 100644
 --- a/arch/x86/kvm/mmu.h
 +++ b/arch/x86/kvm/mmu.h
 @@ -81,7 +81,7 @@ u8 kvm_mmu_get_max_tdp_level(void);
@@ -104,7 +104,7 @@ index a222d9b4e621bd5385b1eaf18323765434910c17..a882352f20e7e6fb39a72278d8371874
  void kvm_init_mmu(struct kvm_vcpu *vcpu);
  void kvm_init_shadow_npt_mmu(struct kvm_vcpu *vcpu, unsigned long cr0,
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index 885d64c122ab63a7ea230a55fd6333b92bed608e..be357948845dcd5cd4262941be6fbb4bab561922 100644
+index 74bfbff3e51f6..d60471c876fbb 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
 @@ -2027,7 +2027,7 @@ static bool kvm_sync_page_check(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp)
@@ -116,7 +116,7 @@ index 885d64c122ab63a7ea230a55fd6333b92bed608e..be357948845dcd5cd4262941be6fbb4b
  		.quadrant = 0x3,
  		.passthrough = 0x1,
  	};
-@@ -5542,7 +5542,7 @@ reset_ept_shadow_zero_bits_mask(struct kvm_mmu *context, bool execonly)
+@@ -5552,7 +5552,7 @@ reset_ept_shadow_zero_bits_mask(struct kvm_mmu *context, bool execonly)
   * update_permission_bitmask() builds what is effectively a
   * two-dimensional array of bools.  The second dimension is
   * provided by individual bits of permissions[pfec >> 1], and
@@ -125,7 +125,7 @@ index 885d64c122ab63a7ea230a55fd6333b92bed608e..be357948845dcd5cd4262941be6fbb4b
   * combinations of ACC_* bits.
   */
  #define ACC_BITS_MASK(access) \
-@@ -5552,15 +5552,23 @@ reset_ept_shadow_zero_bits_mask(struct kvm_mmu *context, bool execonly)
+@@ -5562,15 +5562,23 @@ reset_ept_shadow_zero_bits_mask(struct kvm_mmu *context, bool execonly)
  	 (4 & (access) ? 1 << 4 : 0) | \
  	 (5 & (access) ? 1 << 5 : 0) | \
  	 (6 & (access) ? 1 << 6 : 0) | \
@@ -153,7 +153,7 @@ index 885d64c122ab63a7ea230a55fd6333b92bed608e..be357948845dcd5cd4262941be6fbb4b
  
  	bool cr4_smep = is_cr4_smep(mmu);
  	bool cr4_smap = is_cr4_smap(mmu);
-@@ -5583,32 +5591,33 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5593,32 +5601,33 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  		unsigned pfec = byte << 1;
  
  		/*
@@ -199,7 +199,7 @@ index 885d64c122ab63a7ea230a55fd6333b92bed608e..be357948845dcd5cd4262941be6fbb4b
  			/* Allow supervisor writes if !cr0.wp */
  			if (!cr0_wp)
 diff --git a/arch/x86/kvm/mmu/mmutrace.h b/arch/x86/kvm/mmu/mmutrace.h
-index 764e3015d021b41b7111de68a618cc53d7aa158a..dcfdfedfc4e9ef7a5feb7bf4dd20efb07a679ade 100644
+index 764e3015d021b..dcfdfedfc4e9e 100644
 --- a/arch/x86/kvm/mmu/mmutrace.h
 +++ b/arch/x86/kvm/mmu/mmutrace.h
 @@ -25,7 +25,8 @@
@@ -213,7 +213,7 @@ index 764e3015d021b41b7111de68a618cc53d7aa158a..dcfdfedfc4e9ef7a5feb7bf4dd20efb0
  	union kvm_mmu_page_role role;				        \
  								        \
 diff --git a/arch/x86/kvm/mmu/paging_tmpl.h b/arch/x86/kvm/mmu/paging_tmpl.h
-index 36160e3b05e40026e01eb047ea288529d55f4584..09528a61451b15f6446cc6bea0c11f207d3ff07d 100644
+index eed0bce78f9b4..f518b41c23ad9 100644
 --- a/arch/x86/kvm/mmu/paging_tmpl.h
 +++ b/arch/x86/kvm/mmu/paging_tmpl.h
 @@ -170,25 +170,24 @@ static bool FNAME(prefetch_invalid_gpte)(struct kvm_vcpu *vcpu,
@@ -252,7 +252,7 @@ index 36160e3b05e40026e01eb047ea288529d55f4584..09528a61451b15f6446cc6bea0c11f20
  #endif
  
  	return access;
-@@ -505,10 +504,18 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
+@@ -514,10 +513,18 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
  
  		if (write_fault)
  			walker->fault.exit_qualification |= EPT_VIOLATION_ACC_WRITE;
@@ -275,7 +275,7 @@ index 36160e3b05e40026e01eb047ea288529d55f4584..09528a61451b15f6446cc6bea0c11f20
  		/*
  		 * KVM doesn't emulate features that access GPAs directly, e.g.
 diff --git a/arch/x86/kvm/mmu/spte.c b/arch/x86/kvm/mmu/spte.c
-index e9dc0ae442742bd90bb6e5c03c4cfe5e0bebaff9..7b5f118ae21108d16e705e079e8c56292c40facc 100644
+index e9dc0ae442742..7b5f118ae2110 100644
 --- a/arch/x86/kvm/mmu/spte.c
 +++ b/arch/x86/kvm/mmu/spte.c
 @@ -194,12 +194,6 @@ bool make_spte(struct kvm_vcpu *vcpu, struct kvm_mmu_page *sp,
@@ -332,7 +332,7 @@ index e9dc0ae442742bd90bb6e5c03c4cfe5e0bebaff9..7b5f118ae21108d16e705e079e8c5629
  	shadow_acc_track_mask	= VMX_EPT_RWX_MASK;
  	shadow_host_writable_mask = EPT_SPTE_HOST_WRITABLE;
 diff --git a/arch/x86/kvm/mmu/spte.h b/arch/x86/kvm/mmu/spte.h
-index bc02a2e89a31757b6e67d73085d879f64b752f7d..121bfb2217e83d5c2926e2155cb9ded5ff5d3b00 100644
+index bc02a2e89a317..121bfb2217e83 100644
 --- a/arch/x86/kvm/mmu/spte.h
 +++ b/arch/x86/kvm/mmu/spte.h
 @@ -52,10 +52,11 @@ static_assert(SPTE_TDP_AD_ENABLED == 0);
@@ -350,7 +350,7 @@ index bc02a2e89a31757b6e67d73085d879f64b752f7d..121bfb2217e83d5c2926e2155cb9ded5
  #define SPTE_LEVEL_BITS			9
  #define SPTE_LEVEL_SHIFT(level)		__PT_LEVEL_SHIFT(level, SPTE_LEVEL_BITS)
 diff --git a/arch/x86/kvm/vmx/capabilities.h b/arch/x86/kvm/vmx/capabilities.h
-index 4e371c93ae168034b6e0ed073a535576bdd15534..609477f190e8efc24c0741f0e31fefe38eef8463 100644
+index 4e371c93ae168..609477f190e8e 100644
 --- a/arch/x86/kvm/vmx/capabilities.h
 +++ b/arch/x86/kvm/vmx/capabilities.h
 @@ -300,11 +300,6 @@ static inline bool cpu_has_vmx_flexpriority(void)
@@ -366,7 +366,7 @@ index 4e371c93ae168034b6e0ed073a535576bdd15534..609477f190e8efc24c0741f0e31fefe3
  {
  	return vmx_capability.ept & VMX_EPT_PAGE_WALK_4_BIT;
 diff --git a/arch/x86/kvm/vmx/common.h b/arch/x86/kvm/vmx/common.h
-index e0082f8ce8a7fb771f1ef68002c2c9f7b442a9a9..f3f44613045536abe1e2bf7510a1b768c5f46b1d 100644
+index e0082f8ce8a7f..f3f4461304553 100644
 --- a/arch/x86/kvm/vmx/common.h
 +++ b/arch/x86/kvm/vmx/common.h
 @@ -86,11 +86,8 @@ static inline int __vmx_handle_ept_violation(struct kvm_vcpu *vcpu, gpa_t gpa,
@@ -383,7 +383,7 @@ index e0082f8ce8a7fb771f1ef68002c2c9f7b442a9a9..f3f44613045536abe1e2bf7510a1b768
  	/* Is it a fetch fault? */
  	error_code |= (exit_qualification & EPT_VIOLATION_ACC_INSTR)
 diff --git a/arch/x86/kvm/vmx/vmx.c b/arch/x86/kvm/vmx/vmx.c
-index 175b00158c842cc70c972c7c4fef89e5b9464354..6e69db6f03bb26ae96b795dd627dfb7932101c6b 100644
+index 175b00158c842..6e69db6f03bb2 100644
 --- a/arch/x86/kvm/vmx/vmx.c
 +++ b/arch/x86/kvm/vmx/vmx.c
 @@ -8778,8 +8778,7 @@ __init int vmx_hardware_setup(void)
@@ -396,3 +396,6 @@ index 175b00158c842cc70c972c7c4fef89e5b9464354..6e69db6f03bb26ae96b795dd627dfb79
  	else
  		vt_x86_ops.get_mt_mask = NULL;
  
+-- 
+2.47.3
+

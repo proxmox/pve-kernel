@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jia Jia <physicalmtea@gmail.com>
+Date: Wed, 21 Oct 2026 17:43:34 +0800
+Subject: [PATCH] scsi: target: Validate REGISTER AND MOVE TransportID length
+
+REGISTER AND MOVE has a 24-byte parameter-list header followed by a
+TransportID.  A 24-byte parameter list with a zero TransportID length
+passes the existing tid_len + 24 check, then the handler reads buf[24] for
+the TransportID protocol identifier, one byte past the received parameter
+list.
+
+A TransportID is at least 24 bytes.  Reject shorter TransportIDs and
+compare the declared length with the bytes following the header before
+reading buf[24].
+
+A malformed PR OUT sent through vhost-scsi triggered this read on a KASAN
+kernel.  The command is now rejected with INVALID PARAMETER LIST before
+buf[24] is accessed.
+
+Fixes: c66ac9db8d4a ("[SCSI] target: Add LIO target core v4.0.0-rc6")
+Signed-off-by: Jia Jia <physicalmtea@gmail.com>
+Link: https://patch.msgid.link/20261021094334.198599-1-physicalmtea@gmail.com
+Signed-off-by: Martin K. Petersen (Oracle) <mkp@kernel.org>
+(cherry picked from commit 5d5913710c81eed6fa275b6a24773059d9dbfdfa)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/target/target_core_pr.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/target/target_core_pr.c b/drivers/target/target_core_pr.c
+index 0d27774ddc2bc..984c6e9c01a8e 100644
+--- a/drivers/target/target_core_pr.c
++++ b/drivers/target/target_core_pr.c
+@@ -3219,10 +3219,11 @@ core_scsi3_emulate_pro_register_and_move(struct se_cmd *cmd, u64 res_key,
+ 	transport_kunmap_data_sg(cmd);
+ 	buf = NULL;
+ 
+-	if ((tid_len + 24) != cmd->data_length) {
+-		pr_err("SPC-3 PR: Illegal tid_len: %u + 24 byte header"
+-			" does not equal CDB data_length: %u\n", tid_len,
+-			cmd->data_length);
++	/* TransportID is at least 24 bytes. buf[24] is its first byte. */
++	if (tid_len < 24 ||
++	    tid_len != cmd->data_length - 24) {
++		pr_err("SPC-3 PR: Illegal tid_len: %u for data_length: %u\n",
++		       tid_len, cmd->data_length);
+ 		ret = TCM_INVALID_PARAMETER_LIST;
+ 		goto out_put_pr_reg;
+ 	}
+-- 
+2.47.3
+

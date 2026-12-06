@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Karl Mehltretter <kmehltretter@gmail.com>
+Date: Tue, 24 Nov 2026 04:16:42 +0100
+Subject: [PATCH] cgroup/rstat: disable preemption in css_rstat_updated()
+
+BPF programs can call css_rstat_updated() with preemption enabled.
+The kfunc calls __css_rstat_updated(), which requires preemption to
+be disabled while it queues an rstat update. A cgroup iterator can
+hit the lockdep assertion on both RT and non-RT kernels. The
+cgroup_hierarchical_stats selftest can also hit it on PREEMPT_RT:
+spin_lock_irqsave() on trace_cgroup_path_lock leaves preemption and
+interrupts enabled there.
+
+Disable preemption in the BPF wrapper after validating the CPU and
+before calling __css_rstat_updated().
+
+Fixes: 36df6e3dbd7e ("cgroup: make css_rstat_updated nmi safe")
+Reported-by: Jiayuan Chen <jiayuan.chen@linux.dev>
+Closes: https://lore.kernel.org/r/20251119111402.153727-1-jiayuan.chen@linux.dev/
+Signed-off-by: Karl Mehltretter <kmehltretter@gmail.com>
+Acked-by: Shakeel Butt <shakeel.butt@linux.dev>
+Signed-off-by: Tejun Heo <tj@kernel.org>
+(cherry picked from commit c99f50e4acf86bfbbe313d79f281d83be1763260)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/cgroup/rstat.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/kernel/cgroup/rstat.c b/kernel/cgroup/rstat.c
+index de816a43db9f0..d72fe721cea05 100644
+--- a/kernel/cgroup/rstat.c
++++ b/kernel/cgroup/rstat.c
+@@ -131,6 +131,7 @@ __bpf_kfunc void css_rstat_updated(struct cgroup_subsys_state *css, int cpu)
+ 	if (unlikely(cpu < 0 || cpu >= nr_cpu_ids || !cpu_possible(cpu)))
+ 		return;
+ 
++	guard(preempt)();
+ 	__css_rstat_updated(css, cpu);
+ }
+ 
+-- 
+2.47.3
+

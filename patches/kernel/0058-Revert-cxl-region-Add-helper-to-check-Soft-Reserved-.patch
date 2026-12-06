@@ -12,7 +12,7 @@ This reverts commit 86e96316b55f726c46dac841ea17ddfd36563df4.
  delete mode 100644 include/cxl/cxl.h
 
 diff --git a/drivers/cxl/core/region.c b/drivers/cxl/core/region.c
-index b568e9cd3d57c58fed26e4a7dcee867d4e972fd7..a664f3b6cdec4778b02397e450b1b5ef83297288 100644
+index b568e9cd3d57c..a664f3b6cdec4 100644
 --- a/drivers/cxl/core/region.c
 +++ b/drivers/cxl/core/region.c
 @@ -12,7 +12,6 @@
@@ -61,7 +61,7 @@ index b568e9cd3d57c58fed26e4a7dcee867d4e972fd7..a664f3b6cdec4778b02397e450b1b5ef
  	struct cxl_region_params *p = &cxlr->params;
 diff --git a/include/cxl/cxl.h b/include/cxl/cxl.h
 deleted file mode 100644
-index b12d3d0f665884bbd39ef6fea4f969a417fdfd95..0000000000000000000000000000000000000000
+index b12d3d0f66588..0000000000000
 --- a/include/cxl/cxl.h
 +++ /dev/null
 @@ -1,15 +0,0 @@
@@ -80,3 +80,6 @@ index b12d3d0f665884bbd39ef6fea4f969a417fdfd95..00000000000000000000000000000000
 -#endif
 -
 -#endif /* _CXL_H_ */
+-- 
+2.47.3
+

@@ -21,7 +21,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/init/Makefile b/init/Makefile
-index d6f75d8907e09877c6e413986c75f0ac92a89f89..543de4bbcd7cef40901f4a7a60de3e26f1823a4b 100644
+index d6f75d8907e09..543de4bbcd7ce 100644
 --- a/init/Makefile
 +++ b/init/Makefile
 @@ -30,7 +30,7 @@ preempt-flag-$(CONFIG_PREEMPT_DYNAMIC)	:= PREEMPT_DYNAMIC
@@ -33,3 +33,6 @@ index d6f75d8907e09877c6e413986c75f0ac92a89f89..543de4bbcd7cef40901f4a7a60de3e26
  
  # Maximum length of UTS_VERSION is 64 chars
  filechk_uts_version = \
+-- 
+2.47.3
+

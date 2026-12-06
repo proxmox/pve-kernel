@@ -24,7 +24,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/arch/x86/kvm/svm/avic.c b/arch/x86/kvm/svm/avic.c
-index 8780ebff68e37dd682436627589ca0f0b7dea137..6382937f61015dddcf119aaee78e8c8cf683a89e 100644
+index 8780ebff68e37..6382937f61015 100644
 --- a/arch/x86/kvm/svm/avic.c
 +++ b/arch/x86/kvm/svm/avic.c
 @@ -354,6 +354,11 @@ static phys_addr_t avic_get_backing_page_address(struct vcpu_svm *svm)
@@ -56,3 +56,6 @@ index 8780ebff68e37dd682436627589ca0f0b7dea137..6382937f61015dddcf119aaee78e8c8c
  		kvm_set_apicv_inhibit(vcpu->kvm, APICV_INHIBIT_REASON_PHYSICAL_ID_TOO_BIG);
  		vcpu->arch.apic->apicv_active = false;
  		return 0;
+-- 
+2.47.3
+

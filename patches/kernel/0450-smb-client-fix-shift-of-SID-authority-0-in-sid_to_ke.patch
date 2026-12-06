@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anh Nguyen Hoang <anhnh.4work@gmail.com>
+Date: Wed, 2 Dec 2026 10:01:56 -0600
+Subject: [PATCH] smb: client: fix shift of SID authority[0] in
+ sid_to_key_str()
+
+sid_to_key_str() builds the description of the cifs.idmap key from a
+SID. The identifier authority is a 48-bit big-endian number held in six
+bytes, and the function assembles it by shifting authority[5]..[1] by 0,
+8, 16, 24 and 32 bits. authority[0] is then shifted by 48 instead of 40,
+which leaves bits 40-47 empty and puts the top byte in bits 48-55.
+
+A SID whose first authority byte is not zero is therefore converted to
+the wrong string, and the idmap upcall is asked to map a SID other than
+the one the server sent.
+
+The value can also need 14 hex digits, while SID_STRING_BASE_SIZE
+reserves room for "-0x" plus 12. With a revision of two or three digits
+the string no longer fits and sprintf() writes one or two bytes past
+the size requested from kmalloc().
+
+Shift authority[0] by 40 so that the authority is the 48-bit value the
+comment and the buffer size expect.
+
+Found by a static analysis tool.
+
+Fixes: 193cdd8a2930 ("cifs: fix SID binary to string conversion")
+Cc: stable@vger.kernel.org
+Signed-off-by: Anh Nguyen Hoang <anhnh.4work@gmail.com>
+Signed-off-by: Paulo Alcantara <pc@manguebit.org>
+(cherry picked from commit b2599ac91a8f489e7c65e3adf999d48cf060173b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/smb/client/cifsacl.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
+index 4cc547031835c..dec249497e6fa 100644
+--- a/fs/smb/client/cifsacl.c
++++ b/fs/smb/client/cifsacl.c
+@@ -148,7 +148,7 @@ sid_to_key_str(struct smb_sid *sidptr, unsigned int type)
+ 	id_auth_val |= (unsigned long long)sidptr->authority[3] << 16;
+ 	id_auth_val |= (unsigned long long)sidptr->authority[2] << 24;
+ 	id_auth_val |= (unsigned long long)sidptr->authority[1] << 32;
+-	id_auth_val |= (unsigned long long)sidptr->authority[0] << 48;
++	id_auth_val |= (unsigned long long)sidptr->authority[0] << 40;
+ 
+ 	/*
+ 	 * MS-DTYP states that if the authority is >= 2^32, then it should be
+-- 
+2.47.3
+

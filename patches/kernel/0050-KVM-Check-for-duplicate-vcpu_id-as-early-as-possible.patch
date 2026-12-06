@@ -62,7 +62,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/include/linux/kvm_host.h b/include/linux/kvm_host.h
-index b7b8d92071f7ead85486d6df0665aa7afcbaee03..1be6efc4c5a09fabc20049d934d462aa2523b49a 100644
+index b7b8d92071f7e..1be6efc4c5a09 100644
 --- a/include/linux/kvm_host.h
 +++ b/include/linux/kvm_host.h
 @@ -791,6 +791,7 @@ struct kvm {
@@ -74,7 +74,7 @@ index b7b8d92071f7ead85486d6df0665aa7afcbaee03..1be6efc4c5a09fabc20049d934d462aa
  	 * Protected by slots_lock, but can be read outside if an
  	 * incorrect answer is acceptable.
 diff --git a/virt/kvm/kvm_main.c b/virt/kvm/kvm_main.c
-index 66a9f11f5d8fa5beb5f6e1bdcdaced2206f62c56..0eef4bdd75e899058ebfd9d9b58d5cb154e3b7ba 100644
+index 66a9f11f5d8fa..0eef4bdd75e89 100644
 --- a/virt/kvm/kvm_main.c
 +++ b/virt/kvm/kvm_main.c
 @@ -4232,6 +4232,11 @@ static int kvm_vm_ioctl_create_vcpu(struct kvm *kvm, unsigned long id)
@@ -114,3 +114,6 @@ index 66a9f11f5d8fa5beb5f6e1bdcdaced2206f62c56..0eef4bdd75e899058ebfd9d9b58d5cb1
  	mutex_unlock(&kvm->lock);
  	return r;
  }
+-- 
+2.47.3
+

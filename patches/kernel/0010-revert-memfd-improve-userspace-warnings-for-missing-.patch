@@ -30,10 +30,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/mm/memfd.c b/mm/memfd.c
-index c9cac8f53a569ca65cd964b938a900bb47916b96..b65b842601e37abf5d7fe0af478ec43a168ba64f 100644
+index 2ab7a08fd3b9c..a931664725935 100644
 --- a/mm/memfd.c
 +++ b/mm/memfd.c
-@@ -355,7 +355,7 @@ static int check_sysctl_memfd_noexec(unsigned int *flags)
+@@ -356,7 +356,7 @@ static int check_sysctl_memfd_noexec(unsigned int *flags)
  	}
  
  	if (!(*flags & MFD_NOEXEC_SEAL) && sysctl >= MEMFD_NOEXEC_SCOPE_NOEXEC_ENFORCED) {
@@ -42,3 +42,6 @@ index c9cac8f53a569ca65cd964b938a900bb47916b96..b65b842601e37abf5d7fe0af478ec43a
  			"%s[%d]: memfd_create() requires MFD_NOEXEC_SEAL with vm.memfd_noexec=%d\n",
  			current->comm, task_pid_nr(current), sysctl);
  		return -EACCES;
+-- 
+2.47.3
+

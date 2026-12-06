@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Junyoung Jang <graypanda.inzag@gmail.com>
+Date: Tue, 17 Nov 2026 22:51:35 +0900
+Subject: [PATCH] fuse: skip dcache instantiation for readdirplus names with
+ embedded NUL
+
+commit ae932b1f5727004f585d603e0cbab7e0725c04cf upstream.
+
+FUSE READDIRPLUS can pass a length-bearing qstr with an embedded NUL to
+d_splice_alias().  Unlike verify_dirent_name() in fs/readdir.c, this
+path can create a dentry whose d_name.len extends past the NUL.
+
+For such a name, strscpy() in inotify_handle_inode_event() and the
+fanotify name-copy helpers stop early.  The kmalloc() and kvmalloc()
+event-name buffers retain uninitialized bytes within the recorded name
+length, which copy_event_to_user() and copy_fid_info_to_user() can expose.
+
+Some FUSE servers include a terminating NUL in namelen.  Follow
+nfs_prime_dcache() in commit 78d04af4995a1 ("NFS: nfs_prime_dcache must
+validate the filename") by skipping dcache instantiation without
+failing getdents().  Return -EIO from fuse_direntplus_link() so
+parse_dirplusfile() sends FUSE_FORGET for the unused lookup reference
+and continues readdir.
+
+Fixes: 0b05b18381ee ("fuse: implement NFS-like readdirplus support")
+Cc: stable@vger.kernel.org
+Co-developed-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Junyoung Jang <graypanda.inzag@gmail.com>
+Reviewed-by: Amir Goldstein <amir73il@gmail.com>
+Signed-off-by: Miklos Szeredi <mszeredi@redhat.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 8f9970daf78ca67a632571aae8de756124bc5997)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fuse/readdir.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/fs/fuse/readdir.c b/fs/fuse/readdir.c
+index 05a856d600533..26b0eb849c3a3 100644
+--- a/fs/fuse/readdir.c
++++ b/fs/fuse/readdir.c
+@@ -194,6 +194,8 @@ static int fuse_direntplus_link(struct file *file,
+ 		return -EIO;
+ 	if (fuse_invalid_attr(&o->attr))
+ 		return -EIO;
++	if (memchr(name.name, '\0', name.len))
++		return -EIO;
+ 
+ 	fc = get_fuse_conn(dir);
+ 	epoch = atomic_read(&fc->epoch);
+-- 
+2.47.3
+

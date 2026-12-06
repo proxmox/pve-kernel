@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Henry Martin <bsdhenrymartin@gmail.com>
+Date: Mon, 23 Nov 2026 20:13:25 +0800
+Subject: [PATCH] net: zero the tail of ha->addr when allocating address list
+ entries
+
+__hw_addr_create() allocates entries with kmalloc() and initializes only
+addr_len bytes of ha->addr, but the dump paths emit each entry using the
+current dev->addr_len, so an entry created with a smaller addr_len is
+dumped with an uninitialized tail.
+
+dev->addr_len can grow at runtime and nothing flushes the lists.  While
+addr_len is 0 every addition collapses into one node, because
+__hw_addr_add_ex() compares zero bytes, so the test adds one zero-length
+multicast entry to each of 64 tun devices and switches them to
+ARPHRD_IP6GRE (addr_len 16).  RTM_GETMULTICAST then returned 64 entries
+of 16 bytes, 37 with non-zero bytes and 21 starting with a kernel heap
+pointer (e.g. 0xffff8188_04857ee0).  tun has to flush dev->uc and
+dev->mc in TUNSETLINK as well, which is a separate patch; qmi_wwan raw
+IP mode and the HDLC attach/detach paths change addr_len in the same
+way, so tun is not the only case.
+
+Allocate with kzalloc() so the tail is zeroed at creation; the explicit
+ha->sync_cnt = 0 then becomes redundant.
+
+Found by an automated static analysis scan (Tencent CodeBuddy Security)
+and triggered at runtime on v7.4-rc3 as an unprivileged user.
+
+Cc: stable@vger.kernel.org
+Fixes: cca8ea3b05c9 ("net: tun: set tun->dev->addr_len during TUNSETLINK processing")
+Link: https://lore.kernel.org/netdev/20261116024056.1274402-1-bsdhenrymartin@gmail.com/
+Link: https://lore.kernel.org/netdev/20261118125443.1137177-1-edumazet@kernel.org/
+Reviewed-by: Daniel Machon <daniel.machon@microchip.com>
+Reviewed-by: Nicolas Dichtel <nicolas.dichtel@6wind.com>
+Signed-off-by: Henry Martin <bsdhenrymartin@gmail.com>
+Reviewed-by: Eric Dumazet <edumazet@kernel.org>
+Link: https://patch.msgid.link/20261123121325.3137049-1-bsdhenrymartin@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 0c79efef16805f443e7485881a2441fa899b0f00)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/dev_addr_lists.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/net/core/dev_addr_lists.c b/net/core/dev_addr_lists.c
+index 76c91f224886c..0d5ded8f23cef 100644
+--- a/net/core/dev_addr_lists.c
++++ b/net/core/dev_addr_lists.c
+@@ -57,7 +57,7 @@ __hw_addr_create(const unsigned char *addr, int addr_len,
+ 	alloc_size = sizeof(*ha);
+ 	if (alloc_size < L1_CACHE_BYTES)
+ 		alloc_size = L1_CACHE_BYTES;
+-	ha = kmalloc(alloc_size, GFP_ATOMIC);
++	ha = kzalloc(alloc_size, GFP_ATOMIC);
+ 	if (!ha)
+ 		return NULL;
+ 	memcpy(ha->addr, addr, addr_len);
+@@ -65,7 +65,6 @@ __hw_addr_create(const unsigned char *addr, int addr_len,
+ 	ha->refcount = 1;
+ 	ha->global_use = global;
+ 	ha->synced = sync ? 1 : 0;
+-	ha->sync_cnt = 0;
+ 
+ 	return ha;
+ }
+-- 
+2.47.3
+

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stjepan Poljak <stjepan.poljak@gmail.com>
+Date: Thu, 12 Nov 2026 16:49:16 +0100
+Subject: [PATCH] virtio_ring: reject a split ring size that is not a power of
+ two again
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The split ring indexes its avail and used rings with num - 1 as a mask,
+so its size must be a power of two. Commit 2a2d1382fe9d ("virtio: Add
+improved queue allocation API") moved that check from
+vring_new_virtqueue() into the new allocation path, which
+vring_new_virtqueue() does not use.
+
+remoteproc calls vring_new_virtqueue() with a ring size from the
+firmware, checked only to be non-zero. With 100 entries, for example,
+the driver would put buffers 4 and 8 in avail slot 0. The device would
+look for them at slots 4 and 8, possibly reading the wrong data.
+
+Put the check back for the split ring; the packed ring has no such
+restriction.
+
+Fixes: 2a2d1382fe9d ("virtio: Add improved queue allocation API")
+Signed-off-by: Stjepan Poljak <stjepan.poljak@gmail.com>
+Reviewed-by: Francesco Valla <francesco@valla.it>
+Tested-by: Francesco Valla <francesco@valla.it> # AM67A, rpmsg with R5F
+Acked-by: Eugenio Pérez <eperezma@redhat.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Message-ID: <20261112154927.4004184-2-stjepan.poljak@gmail.com>
+(cherry picked from commit 2449b912a6d200ec09c25dc597ec42d22d2eea56)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/virtio/virtio_ring.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/virtio/virtio_ring.c b/drivers/virtio/virtio_ring.c
+index 45ac34c12c214..2112d3afc68ea 100644
+--- a/drivers/virtio/virtio_ring.c
++++ b/drivers/virtio/virtio_ring.c
+@@ -3461,6 +3461,13 @@ struct virtqueue *vring_new_virtqueue(unsigned int index,
+ 						    name, map);
+ 	}
+ 
++	/* The split ring indexes its rings with num - 1 as a mask. */
++	if (!is_power_of_2(num)) {
++		dev_err(&vdev->dev,
++			"Bad virtqueue length %u (not a power of two)\n", num);
++		return NULL;
++	}
++
+ 	vring_init(&vring_split.vring, num, pages, vring_align);
+ 	return __vring_new_virtqueue_split(index, &vring_split, vdev, weak_barriers,
+ 				     context, notify, callback, name,
+-- 
+2.47.3
+

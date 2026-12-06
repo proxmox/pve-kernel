@@ -28,7 +28,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  7 files changed, 21 insertions(+), 21 deletions(-)
 
 diff --git a/arch/x86/include/asm/svm.h b/arch/x86/include/asm/svm.h
-index edde36097ddc31a32fe1e2491efe46c000970c5e..983db6575141df31491aade7f8ba2870f214f6b4 100644
+index edde36097ddc3..983db6575141d 100644
 --- a/arch/x86/include/asm/svm.h
 +++ b/arch/x86/include/asm/svm.h
 @@ -142,7 +142,7 @@ struct __attribute__ ((__packed__)) vmcb_control_area {
@@ -54,7 +54,7 @@ index edde36097ddc31a32fe1e2491efe46c000970c5e..983db6575141df31491aade7f8ba2870
  
  #define SVM_TSC_RATIO_RSVD	0xffffff0000000000ULL
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index f5c6539ad1b25b8b66b2c9365e6c81f157c48a10..39a75368742cec5441b0740df996208eabf2bdd7 100644
+index f5c6539ad1b25..39a75368742ce 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -345,7 +345,7 @@ static bool __nested_vmcb_check_controls(struct kvm_vcpu *vcpu,
@@ -108,7 +108,7 @@ index f5c6539ad1b25b8b66b2c9365e6c81f157c48a10..39a75368742cec5441b0740df996208e
  	dst->event_inj_err        = from->event_inj_err;
  	dst->next_rip             = from->next_rip;
 diff --git a/arch/x86/kvm/svm/sev.c b/arch/x86/kvm/svm/sev.c
-index cc82601c3a194065449385db07435eb84fabbd96..6fd83088059fca9a4b946e194ad3d468ba4d95b9 100644
+index cc82601c3a194..6fd83088059fc 100644
 --- a/arch/x86/kvm/svm/sev.c
 +++ b/arch/x86/kvm/svm/sev.c
 @@ -4742,7 +4742,7 @@ static void sev_es_init_vmcb(struct vcpu_svm *svm, bool init_event)
@@ -130,10 +130,10 @@ index cc82601c3a194065449385db07435eb84fabbd96..6fd83088059fca9a4b946e194ad3d468
  
  	/*
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 7df8abaefb0cc792e07229d1b0ebedba14c2a394..a21f7091b6feab41cf82aa721ab345aa2a631184 100644
+index 80a42909c3e2e..1b1663debad3a 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
-@@ -1147,7 +1147,7 @@ static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)
+@@ -1160,7 +1160,7 @@ static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)
  
  	if (npt_enabled) {
  		/* Setup VMCB for Nested Paging */
@@ -142,7 +142,7 @@ index 7df8abaefb0cc792e07229d1b0ebedba14c2a394..a21f7091b6feab41cf82aa721ab345aa
  		svm_clr_intercept(svm, INTERCEPT_INVLPG);
  		clr_exception_intercept(svm, PF_VECTOR);
  		svm_clr_intercept(svm, INTERCEPT_CR3_READ);
-@@ -3385,7 +3385,7 @@ static void dump_vmcb(struct kvm_vcpu *vcpu)
+@@ -3398,7 +3398,7 @@ static void dump_vmcb(struct kvm_vcpu *vcpu)
  	pr_err("%-20s%016llx\n", "exit_info2:", control->exit_info_2);
  	pr_err("%-20s%08x\n", "exit_int_info:", control->exit_int_info);
  	pr_err("%-20s%08x\n", "exit_int_info_err:", control->exit_int_info_err);
@@ -152,7 +152,7 @@ index 7df8abaefb0cc792e07229d1b0ebedba14c2a394..a21f7091b6feab41cf82aa721ab345aa
  	pr_err("%-20s%016llx\n", "avic_vapic_bar:", control->avic_vapic_bar);
  	pr_err("%-20s%016llx\n", "ghcb:", control->ghcb_gpa);
 diff --git a/arch/x86/kvm/svm/svm.h b/arch/x86/kvm/svm/svm.h
-index ce489d74e884cf6266819aefa1e3370072a87dfa..83221718fabc360cc90ed792ce11856daca92fe1 100644
+index ce489d74e884c..83221718fabc3 100644
 --- a/arch/x86/kvm/svm/svm.h
 +++ b/arch/x86/kvm/svm/svm.h
 @@ -168,7 +168,7 @@ struct vmcb_ctrl_area_cached {
@@ -174,7 +174,7 @@ index ce489d74e884cf6266819aefa1e3370072a87dfa..83221718fabc360cc90ed792ce11856d
  
  static inline bool nested_vnmi_enabled(struct vcpu_svm *svm)
 diff --git a/tools/testing/selftests/kvm/include/x86/svm.h b/tools/testing/selftests/kvm/include/x86/svm.h
-index 10b30b38bb3fdecc60c58aed7ae4fe05ea828f95..d81d8a9f5bfb6e8ea575b92564663e15271a989b 100644
+index 10b30b38bb3fd..d81d8a9f5bfb6 100644
 --- a/tools/testing/selftests/kvm/include/x86/svm.h
 +++ b/tools/testing/selftests/kvm/include/x86/svm.h
 @@ -97,7 +97,7 @@ struct __attribute__ ((__packed__)) vmcb_control_area {
@@ -198,7 +198,7 @@ index 10b30b38bb3fdecc60c58aed7ae4fe05ea828f95..d81d8a9f5bfb6e8ea575b92564663e15
  struct __attribute__ ((__packed__)) vmcb_seg {
  	u16 selector;
 diff --git a/tools/testing/selftests/kvm/lib/x86/svm.c b/tools/testing/selftests/kvm/lib/x86/svm.c
-index 2e5c480c9afd481077c0f12db42e577f9fc54736..eb20b00112c76909098136462f4ea624b3d81bcb 100644
+index 2e5c480c9afd4..eb20b00112c76 100644
 --- a/tools/testing/selftests/kvm/lib/x86/svm.c
 +++ b/tools/testing/selftests/kvm/lib/x86/svm.c
 @@ -126,7 +126,7 @@ void generic_svm_setup(struct svm_test_data *svm, void *guest_rip, void *guest_r
@@ -210,3 +210,6 @@ index 2e5c480c9afd481077c0f12db42e577f9fc54736..eb20b00112c76909098136462f4ea624
  		ctrl->nested_cr3 = svm->ncr3_gpa;
  	}
  }
+-- 
+2.47.3
+

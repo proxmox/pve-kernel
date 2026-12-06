@@ -19,7 +19,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
 
 diff --git a/net/wireless/certs/debian.hex b/net/wireless/certs/debian.hex
 new file mode 100644
-index 0000000000000000000000000000000000000000..c5ab03f8c500d2f0e5b7931d5790bd22983c3660
+index 0000000000000..c5ab03f8c500d
 --- /dev/null
 +++ b/net/wireless/certs/debian.hex
 @@ -0,0 +1,1426 @@
@@ -1449,3 +1449,6 @@ index 0000000000000000000000000000000000000000..c5ab03f8c500d2f0e5b7931d5790bd22
 +0x44,
 +0x9f,
 +0x21,
+-- 
+2.47.3
+

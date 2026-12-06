@@ -11,7 +11,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/iommu/intel/iommu.c b/drivers/iommu/intel/iommu.c
-index 7a11deea5e105d29750de8ed7df8cb45872327df..188f0aa808a0e19f3d3d69431543851f2265a6cd 100644
+index 7a11deea5e105..188f0aa808a0e 100644
 --- a/drivers/iommu/intel/iommu.c
 +++ b/drivers/iommu/intel/iommu.c
 @@ -216,6 +216,7 @@ EXPORT_SYMBOL_GPL(intel_iommu_enabled);
@@ -41,3 +41,6 @@ index 7a11deea5e105d29750de8ed7df8cb45872327df..188f0aa808a0e19f3d3d69431543851f
  		return true;
  	else
  		return false;
+-- 
+2.47.3
+

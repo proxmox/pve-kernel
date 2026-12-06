@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Thu, 3 Dec 2026 15:13:28 -0500
+Subject: [PATCH] bpf: Read the pid ns once in bpf_task_from_vpid()
+
+bpf_task_from_vpid() dereferences a NULL pid namespace if another CPU
+reaps current during the call.
+
+Commit 50dff0061552 ("bpf: Fix NULL pointer dereference in
+bpf_task_from_vpid()") made the kfunc return early if current has no pid
+namespace. But find_task_by_vpid() reads current's namespace again. A
+program can run on a task that is between exit_notify() and its last
+context switch, and release_task() does not wait for that switch:
+
+    bpf_task_from_vpid()               wait_task_zombie()
+    ====================               ==================
+    task_active_pid_ns(current)
+      is not NULL
+                                       release_task()
+                                         __exit_signal()
+                                           __unhash_process()
+                                             detach_pid()
+                                               thread_pid = NULL
+    find_task_by_vpid()
+      task_active_pid_ns(current)
+        is NULL
+      find_task_by_pid_ns()
+        find_pid_ns()
+          idr_find(&ns->idr)
+
+The fix used here is to read current's namespace once, and to use that
+value for both the test and the lookup.
+
+Fixes: 675c3596ff32 ("bpf: Add bpf_task_from_vpid() kfunc")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261203201328.28379-1-mason@kernel.org
+(cherry picked from commit 22d31f270ef63db85c939a16224282aa199dfd78)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/helpers.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/bpf/helpers.c b/kernel/bpf/helpers.c
+index 8c4ff0485f049..b3dd1ad1d46ec 100644
+--- a/kernel/bpf/helpers.c
++++ b/kernel/bpf/helpers.c
+@@ -2787,13 +2787,16 @@ __bpf_kfunc struct task_struct *bpf_task_from_pid(s32 pid)
+  */
+ __bpf_kfunc struct task_struct *bpf_task_from_vpid(s32 vpid)
+ {
++	struct pid_namespace *ns;
+ 	struct task_struct *p;
+ 
+ 	guard(rcu)();
+-	if (!task_active_pid_ns(current))
++	/* A zombie current can be reaped at any time, so read its ns once. */
++	ns = task_active_pid_ns(current);
++	if (!ns)
+ 		return NULL;
+ 
+-	p = find_task_by_vpid(vpid);
++	p = find_task_by_pid_ns(vpid, ns);
+ 	if (p)
+ 		p = bpf_task_acquire(p);
+ 
+-- 
+2.47.3
+

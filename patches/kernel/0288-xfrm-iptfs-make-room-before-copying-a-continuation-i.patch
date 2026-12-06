@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrii Tereshchenko <opensource@andrii.net>
+Date: Sun, 22 Nov 2026 05:09:25 -0800
+Subject: [PATCH] xfrm: iptfs: make room before copying a continuation in
+ reassembly
+
+When iptfs_reassem_cont() cannot share a continuation as page frags, it
+linearizes the in-progress skb and copies the data in with skb_put(),
+without checking the tailroom. An skb started by iptfs_pskb_add_frags()
+has little room after linearizing, so a larger continuation panics the
+kernel in softirq:
+
+  skbuff: skb_over_panic: ... len:2884 put:1442 ... end:0x6c0 dev:eth1
+  kernel BUG at net/core/skbuff.c:215!
+  Call Trace:
+   <IRQ>
+   skb_put.cold+0x1f/0x1f
+   iptfs_reassem_cont+0x242/0x760
+   iptfs_input_ordered+0x382/0x3e0
+   iptfs_input+0x24d/0x630
+   xfrm_input+0x12a5/0x29f0
+
+After linearizing, grow the head if the rest of the inner packet does
+not fit, and abandon the reassembly if that fails.
+
+Made with an AI coding assistant, reviewed by the submitter.
+
+Fixes: 5f2b6a909574 ("xfrm: iptfs: add skb-fragment sharing code")
+Fixes: 0b352f83cabf ("xfrm: iptfs: fix skb_put() panic on non-linear skb during reassembly")
+Reported-by: Piyus Kedia <piyus@iiitd.ac.in>
+Closes: https://lore.kernel.org/all/20261119142308.3272570-1-piyus@iiitd.ac.in/
+Link: https://lore.kernel.org/all/20260908224855.1591147-1-kuba@kernel.org/
+Cc: stable@vger.kernel.org
+Signed-off-by: Andrii Tereshchenko <opensource@andrii.net>
+Reviewed-by: Fernando Fernandez Mancera <fmancera@suse.de>
+Signed-off-by: Steffen Klassert <steffen.klassert@secunet.com>
+(cherry picked from commit a914eda8aad70a9994a2ed326db4c09bc24dc101)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/xfrm/xfrm_iptfs.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/net/xfrm/xfrm_iptfs.c b/net/xfrm/xfrm_iptfs.c
+index 907f5fd53ed64..986077ae8ff90 100644
+--- a/net/xfrm/xfrm_iptfs.c
++++ b/net/xfrm/xfrm_iptfs.c
+@@ -910,7 +910,15 @@ static u32 iptfs_reassem_cont(struct xfrm_iptfs_data *xtfs, u64 seq,
+ 	    iptfs_skb_can_add_frags(newskb, fragwalk, data, copylen)) {
+ 		iptfs_skb_add_frags(newskb, fragwalk, data, copylen);
+ 	} else {
+-		if (skb_linearize(newskb)) {
++		/* A newskb started by iptfs_pskb_add_frags() has little
++		 * tailroom after linearizing. Make room for the rest of
++		 * the inner packet before copying.
++		 */
++		if (skb_linearize(newskb) ||
++		    (skb_tailroom(newskb) < ipremain &&
++		     pskb_expand_head(newskb, 0,
++				      ipremain - skb_tailroom(newskb),
++				      GFP_ATOMIC | __GFP_NOWARN))) {
+ 			XFRM_INC_STATS(xs_net(xtfs->x),
+ 				       LINUX_MIB_XFRMINBUFFERERROR);
+ 			goto abandon;
+-- 
+2.47.3
+

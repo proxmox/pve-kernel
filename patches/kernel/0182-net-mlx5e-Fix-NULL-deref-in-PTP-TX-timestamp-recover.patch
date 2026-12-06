@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Carolina Jubran <cjubran@nvidia.com>
+Date: Thu, 15 Oct 2026 11:02:18 +0300
+Subject: [PATCH] net/mlx5e: Fix NULL deref in PTP TX timestamp recovery warn
+
+[ Upstream commit 0df412012a26389582b120844d098e1e961f10a6 ]
+
+PTP SQs are allocated via mlx5e_ptp_alloc_txqsq(), which never sets
+sq->channel. The excessive port timestamp delta recovery path
+incorrectly used sq->channel->netdev for netdev_warn(), causing a NULL
+pointer dereference. Use sq->netdev instead.
+
+Fixes: 391dad2e686f ("net/mlx5e: Recover SQ on excessive PTP TX timestamp delta")
+Signed-off-by: Carolina Jubran <cjubran@nvidia.com>
+Reviewed-by: Alex Lazar <alazar@nvidia.com>
+Signed-off-by: Tariq Toukan <tariqt@nvidia.com>
+Reviewed-by: Kalesh AP <kalesh-anakkur.purayil@broadcom.com>
+Reviewed-by: Vadim Fedorenko <vadim.fedorenko@linux.dev>
+Link: https://patch.msgid.link/20261015080218.1102172-1-tariqt@nvidia.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit b4d0c7df5d9c936a307af3e17f172283a6b1b0b0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/mellanox/mlx5/core/en/ptp.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx5/core/en/ptp.c b/drivers/net/ethernet/mellanox/mlx5/core/en/ptp.c
+index 1b76647f31948..6f6ef6d9900e2 100644
+--- a/drivers/net/ethernet/mellanox/mlx5/core/en/ptp.c
++++ b/drivers/net/ethernet/mellanox/mlx5/core/en/ptp.c
+@@ -98,7 +98,7 @@ static void mlx5e_skb_cb_hwtstamp_tx(struct sk_buff *skb,
+ 		ptpsq->cq_stats->abort_abs_diff_ns += diff;
+ 		if (diff > (NSEC_PER_SEC >> 1) &&
+ 		    !test_and_set_bit(MLX5E_SQ_STATE_RECOVERING, &sq->state)) {
+-			netdev_warn(sq->channel->netdev,
++			netdev_warn(sq->netdev,
+ 				    "PTP TX timestamp difference between CQE and port exceeds threshold: %lld ns, recovering SQ %u\n",
+ 				    (s64)diff, sq->sqn);
+ 			queue_work(sq->priv->wq, &ptpsq->report_unhealthy_work);
+-- 
+2.47.3
+

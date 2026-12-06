@@ -84,14 +84,14 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  arch/x86/include/asm/kvm_host.h |  2 +-
  arch/x86/kvm/hyperv.c           |  7 ++++---
  arch/x86/kvm/mmu/mmu.c          |  2 +-
- arch/x86/kvm/svm/svm.c          | 25 +++++++++++++++++++------
+ arch/x86/kvm/svm/svm.c          | 27 ++++++++++++++++++++-------
  arch/x86/kvm/vmx/main.c         |  4 ++--
  arch/x86/kvm/vmx/vmx.c          |  2 +-
  arch/x86/kvm/vmx/x86_ops.h      |  2 +-
- 7 files changed, 29 insertions(+), 15 deletions(-)
+ 7 files changed, 30 insertions(+), 16 deletions(-)
 
 diff --git a/arch/x86/include/asm/kvm_host.h b/arch/x86/include/asm/kvm_host.h
-index 6e64351e90725f43a65b0044451e37c3c6e33a23..f6bfe10cb23054cfeccdaa01edbc8ebf9ab24d44 100644
+index 6e64351e90725..f6bfe10cb2305 100644
 --- a/arch/x86/include/asm/kvm_host.h
 +++ b/arch/x86/include/asm/kvm_host.h
 @@ -1831,7 +1831,7 @@ struct kvm_x86_ops {
@@ -104,7 +104,7 @@ index 6e64351e90725f43a65b0044451e37c3c6e33a23..f6bfe10cb23054cfeccdaa01edbc8ebf
  	/*
  	 * Flush any TLB entries created by the guest.  Like tlb_flush_gva(),
 diff --git a/arch/x86/kvm/hyperv.c b/arch/x86/kvm/hyperv.c
-index ff77359f648f27ff174877e819db565562095bdc..0f60bb6f958dd0b75135566c59103833ed0a81b8 100644
+index ff77359f648f2..0f60bb6f958dd 100644
 --- a/arch/x86/kvm/hyperv.c
 +++ b/arch/x86/kvm/hyperv.c
 @@ -1987,6 +1987,7 @@ int kvm_hv_vcpu_flush_tlb(struct kvm_vcpu *vcpu)
@@ -139,10 +139,10 @@ index ff77359f648f27ff174877e819db565562095bdc..0f60bb6f958dd0b75135566c59103833
  
  		++vcpu->stat.tlb_flush;
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index ca1e8134cbf6ed11881aaa4c0abf71d01a15f367..cdddf929e2f9defd71ec6b96746081fba5e4ad6d 100644
+index 60c53e2de81a8..50e3a9f2ef42c 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -6620,7 +6620,7 @@ void kvm_mmu_invalidate_addr(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
+@@ -6630,7 +6630,7 @@ void kvm_mmu_invalidate_addr(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
  		if (is_noncanonical_invlpg_address(addr, vcpu))
  			return;
  
@@ -152,30 +152,31 @@ index ca1e8134cbf6ed11881aaa4c0abf71d01a15f367..cdddf929e2f9defd71ec6b96746081fb
  
  	if (!mmu->sync_spte)
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 64f395e1fab4ab392b232ec37f4c1cf37826473f..e0c49941c91cabd873f1082ba6e9eec708316c25 100644
+index 467c33465d0ed..251c1ca443fcc 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
-@@ -4163,18 +4163,31 @@ static void svm_flush_tlb_all(struct kvm_vcpu *vcpu)
+@@ -4176,13 +4176,6 @@ static void svm_flush_tlb_all(struct kvm_vcpu *vcpu)
  	svm_flush_tlb_asid(vcpu);
  }
  
 -static void svm_flush_tlb_gva(struct kvm_vcpu *vcpu, gva_t gva)
-+static void svm_flush_tlb_guest(struct kvm_vcpu *vcpu)
- {
+-{
 -	struct vcpu_svm *svm = to_svm(vcpu);
-+	kvm_register_mark_dirty(vcpu, VCPU_EXREG_ERAPS);
- 
+-
 -	invlpga(gva, svm->vmcb->control.asid);
-+	svm_flush_tlb_asid(vcpu);
+-}
+-
+ static void svm_flush_tlb_guest(struct kvm_vcpu *vcpu)
+ {
+ 	kvm_register_mark_dirty(vcpu, VCPU_EXREG_ERAPS);
+@@ -4190,6 +4183,26 @@ static void svm_flush_tlb_guest(struct kvm_vcpu *vcpu)
+ 	svm_flush_tlb_asid(vcpu);
  }
  
--static void svm_flush_tlb_guest(struct kvm_vcpu *vcpu)
 +static void svm_flush_tlb_gva(struct kvm_vcpu *vcpu, gva_t gva, bool *full)
- {
--	kvm_register_mark_dirty(vcpu, VCPU_EXREG_ERAPS);
++{
 +	struct vcpu_svm *svm = to_svm(vcpu);
- 
--	svm_flush_tlb_asid(vcpu);
++
 +	/*
 +	 * INVLPGA has had errata on Genoa and Turin, and even on older
 +	 * generations there were reports of Windows BSODs if INVLPGA
@@ -190,11 +191,13 @@ index 64f395e1fab4ab392b232ec37f4c1cf37826473f..e0c49941c91cabd873f1082ba6e9eec7
 +	svm_flush_tlb_guest(vcpu);
 +	if (full)
 +		*full = true;
- }
- 
++}
++
  static inline void sync_cr8_to_lapic(struct kvm_vcpu *vcpu)
+ {
+ 	struct vcpu_svm *svm = to_svm(vcpu);
 diff --git a/arch/x86/kvm/vmx/main.c b/arch/x86/kvm/vmx/main.c
-index 2c4d755cf5b70bc7e52fd1e5b0a7288ec6e6d95a..de94a19935667a685bdca557ab96dfdcf786ba41 100644
+index 2c4d755cf5b70..de94a19935667 100644
 --- a/arch/x86/kvm/vmx/main.c
 +++ b/arch/x86/kvm/vmx/main.c
 @@ -532,12 +532,12 @@ static void vt_flush_tlb_current(struct kvm_vcpu *vcpu)
@@ -213,7 +216,7 @@ index 2c4d755cf5b70bc7e52fd1e5b0a7288ec6e6d95a..de94a19935667a685bdca557ab96dfdc
  
  static void vt_flush_tlb_guest(struct kvm_vcpu *vcpu)
 diff --git a/arch/x86/kvm/vmx/vmx.c b/arch/x86/kvm/vmx/vmx.c
-index 6569fbb1f44784d0e5b3da26b167e0a052f2873d..4edb4632723667582a399a4f406944668506bcb0 100644
+index 6569fbb1f4478..4edb463272366 100644
 --- a/arch/x86/kvm/vmx/vmx.c
 +++ b/arch/x86/kvm/vmx/vmx.c
 @@ -3467,7 +3467,7 @@ void vmx_flush_tlb_current(struct kvm_vcpu *vcpu)
@@ -226,7 +229,7 @@ index 6569fbb1f44784d0e5b3da26b167e0a052f2873d..4edb4632723667582a399a4f40694466
  	/*
  	 * vpid_sync_vcpu_addr() is a nop if vpid==0, see the comment in
 diff --git a/arch/x86/kvm/vmx/x86_ops.h b/arch/x86/kvm/vmx/x86_ops.h
-index e2c9c1c9cbcde43b1a591afffc586d7c0ccae736..b9f3bece407c102c29e6442532c58457e0e9e532 100644
+index e2c9c1c9cbcde..b9f3bece407c1 100644
 --- a/arch/x86/kvm/vmx/x86_ops.h
 +++ b/arch/x86/kvm/vmx/x86_ops.h
 @@ -81,7 +81,7 @@ void vmx_set_rflags(struct kvm_vcpu *vcpu, unsigned long rflags);
@@ -238,3 +241,6 @@ index e2c9c1c9cbcde43b1a591afffc586d7c0ccae736..b9f3bece407c102c29e6442532c58457
  void vmx_flush_tlb_guest(struct kvm_vcpu *vcpu);
  void vmx_set_interrupt_shadow(struct kvm_vcpu *vcpu, int mask);
  u32 vmx_get_interrupt_shadow(struct kvm_vcpu *vcpu);
+-- 
+2.47.3
+

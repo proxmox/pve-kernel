@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Sat, 14 Nov 2026 02:02:50 +0800
+Subject: [PATCH] nvme-tcp: require the R2T offset to match the data sent
+
+commit 347d50d92e25d4b9c50c5f5c1d8b727b9c88d12c upstream.
+
+nvme_tcp_handle_r2t() rejects offsets below data_sent but accepts
+larger offsets.  The send iterator still points at data_sent, so the
+next H2CData PDU carries bytes from that position while advertising the
+larger offset.  A target that accepts the PDU can place the data at the
+wrong position; the Linux target rejects it and fails the connection.
+
+Require the R2T offset to equal data_sent, rejecting the invalid request
+before transmitting data with a mismatched offset.
+
+Fixes: 3f2304f8c6d6 ("nvme-tcp: add NVMe over TCP host driver")
+Cc: stable@vger.kernel.org
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 90ec7d1f79086325e37832f4769ea2d5d223aade)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/host/tcp.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/nvme/host/tcp.c b/drivers/nvme/host/tcp.c
+index 73e28aefd0985..f558da5e070c2 100644
+--- a/drivers/nvme/host/tcp.c
++++ b/drivers/nvme/host/tcp.c
+@@ -855,7 +855,7 @@ static int nvme_tcp_handle_r2t(struct nvme_tcp_queue *queue,
+ 		return -EPROTO;
+ 	}
+ 
+-	if (unlikely(r2t_offset < req->data_sent)) {
++	if (unlikely(r2t_offset != req->data_sent)) {
+ 		dev_err(queue->ctrl->ctrl.device,
+ 			"req %d unexpected r2t offset %u (expected %zu)\n",
+ 			rq->tag, r2t_offset, req->data_sent);
+-- 
+2.47.3
+

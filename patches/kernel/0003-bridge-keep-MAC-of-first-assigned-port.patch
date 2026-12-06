@@ -19,7 +19,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 1 insertion(+), 4 deletions(-)
 
 diff --git a/net/bridge/br_stp_if.c b/net/bridge/br_stp_if.c
-index cc4b27ff1b0882c37850659de8c9b4a42446ed01..4b26716026073f80b33cf1456cca49843c94a77c 100644
+index cc4b27ff1b088..4b26716026073 100644
 --- a/net/bridge/br_stp_if.c
 +++ b/net/bridge/br_stp_if.c
 @@ -265,10 +265,7 @@ bool br_stp_recalculate_bridge_id(struct net_bridge *br)
@@ -34,3 +34,6 @@ index cc4b27ff1b0882c37850659de8c9b4a42446ed01..4b26716026073f80b33cf1456cca4984
  	}
  
  	if (ether_addr_equal(br->bridge_id.addr, addr))
+-- 
+2.47.3
+

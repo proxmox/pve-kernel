@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bj=C3=B6rn=20T=C3=B6pel?= <bjorn@kernel.org>
+Date: Tue, 1 Dec 2026 10:17:53 +0100
+Subject: [PATCH] bpf: Use the checked TCP header length in the syncookie
+ helpers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Each call to bpf_tcp_gen_syncookie(), bpf_tcp_raw_gen_syncookie_ipv4()
+or bpf_tcp_raw_gen_syncookie_ipv6() reads th->doff twice. The helper
+first checks that th->doff matches th_len, the header length that the
+verifier allowed. tcp_parse_mss_option(), called directly or through
+tcp_get_syncookie_mss(), then reads th->doff again to find the end of
+the options.
+
+The header can change between the two reads when userspace can write
+the memory it lives in. That is the case for packets in the UMEM of an
+AF_XDP zero-copy socket, and for values of a BPF_F_MMAPABLE array map.
+If th->doff grows from 5 to 15 in between, the option walk reads 40
+bytes past the header that the verifier allowed, and faults when the
+header ends a mapping.
+
+Pass the checked length to tcp_parse_mss_option(), so that each call
+reads th->doff once.
+
+A header that changes during the call can still give another MSS or
+cookie, as any rewritten packet would, but the walk stays within
+th_len. The helpers that check cookies read no length from the header
+and stay as they are. The functions that take the new argument have no
+other callers.
+
+Overhead; This costs nothing measurable. A BPF_PROG_TEST_RUN loop that
+calls bpf_tcp_raw_gen_syncookie_ipv4() on a 40-byte header takes 136
+ns per run with and without this patch.
+
+Found by an AI code review agent, and reproduced in QEMU without
+kernel changes. An XDP program on an igb zero-copy queue calls the raw
+IPv4 helper on a header in the last 20 bytes of the UMEM, while a
+userspace thread flips th->doff between 5 and 15. The kernel oopses in
+tcp_parse_mss_option() on the guard page after the UMEM within
+seconds. A BPF_PROG_TEST_RUN program with the header at the end of an
+mmap()ed array map value oopses the same way. With this patch, neither
+oopses, and the test_progs tests xdp_synproxy, btf_skc_cls_ingress,
+tcp_custom_syncookie and cls_redirect pass.
+
+Fixes: 70d66244317e ("bpf: add bpf_tcp_gen_syncookie helper")
+Fixes: 33bf9885040c ("bpf: Add helpers to issue and check SYN cookies in XDP")
+Signed-off-by: Björn Töpel <bjorn@kernel.org>
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Acked-by: Alice Mikityanska <alice.kernel@fastmail.im>
+Acked-by: Paolo Abeni <pabeni@redhat.com>
+Link: https://patch.msgid.link/20261201091755.1130605-1-bjorn@kernel.org
+(cherry picked from commit a4a304f126da4e4bc8122b6cedce4f28b4868e25)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/net/tcp.h    | 8 ++++----
+ net/core/filter.c    | 8 ++++----
+ net/ipv4/tcp_input.c | 8 ++++----
+ net/ipv4/tcp_ipv4.c  | 4 ++--
+ net/ipv6/tcp_ipv6.c  | 4 ++--
+ 5 files changed, 16 insertions(+), 16 deletions(-)
+
+diff --git a/include/net/tcp.h b/include/net/tcp.h
+index bbb645c97de07..9866b7b148391 100644
+--- a/include/net/tcp.h
++++ b/include/net/tcp.h
+@@ -519,13 +519,13 @@ void tcp_parse_options(const struct net *net, const struct sk_buff *skb,
+  *	BPF SKB-less helpers
+  */
+ u16 tcp_v4_get_syncookie(struct sock *sk, struct iphdr *iph,
+-			 struct tcphdr *th, u32 *cookie);
++			 struct tcphdr *th, u32 th_len, u32 *cookie);
+ u16 tcp_v6_get_syncookie(struct sock *sk, struct ipv6hdr *iph,
+-			 struct tcphdr *th, u32 *cookie);
+-u16 tcp_parse_mss_option(const struct tcphdr *th, u16 user_mss);
++			 struct tcphdr *th, u32 th_len, u32 *cookie);
++u16 tcp_parse_mss_option(const struct tcphdr *th, u32 th_len, u16 user_mss);
+ u16 tcp_get_syncookie_mss(struct request_sock_ops *rsk_ops,
+ 			  const struct tcp_request_sock_ops *af_ops,
+-			  struct sock *sk, struct tcphdr *th);
++			  struct sock *sk, struct tcphdr *th, u32 th_len);
+ /*
+  *	TCP v4 functions exported for the inet6 API
+  */
+diff --git a/net/core/filter.c b/net/core/filter.c
+index 11498a1395217..84ebbc24f3495 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -7723,7 +7723,7 @@ BPF_CALL_5(bpf_tcp_gen_syncookie, struct sock *, sk, void *, iph, u32, iph_len,
+ 		if (sk->sk_family == AF_INET6 && ipv6_only_sock(sk))
+ 			return -EINVAL;
+ 
+-		mss = tcp_v4_get_syncookie(sk, iph, th, &cookie);
++		mss = tcp_v4_get_syncookie(sk, iph, th, th_len, &cookie);
+ 		break;
+ 
+ #if IS_BUILTIN(CONFIG_IPV6)
+@@ -7734,7 +7734,7 @@ BPF_CALL_5(bpf_tcp_gen_syncookie, struct sock *, sk, void *, iph, u32, iph_len,
+ 		if (sk->sk_family != AF_INET6)
+ 			return -EINVAL;
+ 
+-		mss = tcp_v6_get_syncookie(sk, iph, th, &cookie);
++		mss = tcp_v6_get_syncookie(sk, iph, th, th_len, &cookie);
+ 		break;
+ #endif /* CONFIG_IPV6 */
+ 
+@@ -8072,7 +8072,7 @@ BPF_CALL_3(bpf_tcp_raw_gen_syncookie_ipv4, struct iphdr *, iph,
+ 	if (unlikely(th_len < sizeof(*th) || th_len != th->doff * 4))
+ 		return -EINVAL;
+ 
+-	mss = tcp_parse_mss_option(th, 0) ?: TCP_MSS_DEFAULT;
++	mss = tcp_parse_mss_option(th, th_len, 0) ?: TCP_MSS_DEFAULT;
+ 	cookie = __cookie_v4_init_sequence(iph, th, &mss);
+ 
+ 	return cookie | ((u64)mss << 32);
+@@ -8101,7 +8101,7 @@ BPF_CALL_3(bpf_tcp_raw_gen_syncookie_ipv6, struct ipv6hdr *, iph,
+ 	if (unlikely(th_len < sizeof(*th) || th_len != th->doff * 4))
+ 		return -EINVAL;
+ 
+-	mss = tcp_parse_mss_option(th, 0) ?: mss_clamp;
++	mss = tcp_parse_mss_option(th, th_len, 0) ?: mss_clamp;
+ 	cookie = __cookie_v6_init_sequence(iph, th, &mss);
+ 
+ 	return cookie | ((u64)mss << 32);
+diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
+index 734cab4d19077..f09cbdde61711 100644
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -4526,10 +4526,10 @@ static bool smc_parse_options(const struct tcphdr *th,
+ /* Try to parse the MSS option from the TCP header. Return 0 on failure, clamped
+  * value on success.
+  */
+-u16 tcp_parse_mss_option(const struct tcphdr *th, u16 user_mss)
++u16 tcp_parse_mss_option(const struct tcphdr *th, u32 th_len, u16 user_mss)
+ {
+ 	const unsigned char *ptr = (const unsigned char *)(th + 1);
+-	int length = (th->doff * 4) - sizeof(struct tcphdr);
++	int length = th_len - sizeof(struct tcphdr);
+ 	u16 mss = 0;
+ 
+ 	while (length > 0) {
+@@ -7664,7 +7664,7 @@ static void tcp_reqsk_record_syn(const struct sock *sk,
+  */
+ u16 tcp_get_syncookie_mss(struct request_sock_ops *rsk_ops,
+ 			  const struct tcp_request_sock_ops *af_ops,
+-			  struct sock *sk, struct tcphdr *th)
++			  struct sock *sk, struct tcphdr *th, u32 th_len)
+ {
+ 	struct tcp_sock *tp = tcp_sk(sk);
+ 	u16 mss;
+@@ -7681,7 +7681,7 @@ u16 tcp_get_syncookie_mss(struct request_sock_ops *rsk_ops,
+ 		return 0;
+ 	}
+ 
+-	mss = tcp_parse_mss_option(th, READ_ONCE(tp->rx_opt.user_mss));
++	mss = tcp_parse_mss_option(th, th_len, READ_ONCE(tp->rx_opt.user_mss));
+ 	if (!mss)
+ 		mss = af_ops->mss_clamp;
+ 
+diff --git a/net/ipv4/tcp_ipv4.c b/net/ipv4/tcp_ipv4.c
+index a86762f325a99..ba48ddb9e6cc1 100644
+--- a/net/ipv4/tcp_ipv4.c
++++ b/net/ipv4/tcp_ipv4.c
+@@ -1840,12 +1840,12 @@ static struct sock *tcp_v4_cookie_check(struct sock *sk, struct sk_buff *skb)
+ }
+ 
+ u16 tcp_v4_get_syncookie(struct sock *sk, struct iphdr *iph,
+-			 struct tcphdr *th, u32 *cookie)
++			 struct tcphdr *th, u32 th_len, u32 *cookie)
+ {
+ 	u16 mss = 0;
+ #ifdef CONFIG_SYN_COOKIES
+ 	mss = tcp_get_syncookie_mss(&tcp_request_sock_ops,
+-				    &tcp_request_sock_ipv4_ops, sk, th);
++				    &tcp_request_sock_ipv4_ops, sk, th, th_len);
+ 	if (mss) {
+ 		*cookie = __cookie_v4_init_sequence(iph, th, &mss);
+ 		tcp_synq_overflow(sk);
+diff --git a/net/ipv6/tcp_ipv6.c b/net/ipv6/tcp_ipv6.c
+index 3f60b171f755d..acc3ac713be1c 100644
+--- a/net/ipv6/tcp_ipv6.c
++++ b/net/ipv6/tcp_ipv6.c
+@@ -1267,12 +1267,12 @@ static struct sock *tcp_v6_cookie_check(struct sock *sk, struct sk_buff *skb)
+ }
+ 
+ u16 tcp_v6_get_syncookie(struct sock *sk, struct ipv6hdr *iph,
+-			 struct tcphdr *th, u32 *cookie)
++			 struct tcphdr *th, u32 th_len, u32 *cookie)
+ {
+ 	u16 mss = 0;
+ #ifdef CONFIG_SYN_COOKIES
+ 	mss = tcp_get_syncookie_mss(&tcp6_request_sock_ops,
+-				    &tcp_request_sock_ipv6_ops, sk, th);
++				    &tcp_request_sock_ipv6_ops, sk, th, th_len);
+ 	if (mss) {
+ 		*cookie = __cookie_v6_init_sequence(iph, th, &mss);
+ 		tcp_synq_overflow(sk);
+-- 
+2.47.3
+

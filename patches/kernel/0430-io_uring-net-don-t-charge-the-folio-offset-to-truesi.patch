@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Louis Thiery <thiery.louis@gmail.com>
+Date: Sat, 5 Dec 2026 23:12:51 +0000
+Subject: [PATCH] io_uring/net: don't charge the folio offset to truesize for
+ managed frags
+
+Commit aaa55c8ff9147b1ce1ba50267aa9f080d469a963 upstream.
+
+Registered buffers backed by huge pages are coalesced into one bvec per
+folio, so bv_offset is relative to the folio, not to a 4K page.
+io_sg_from_iter() adds PAGE_ALIGN(bv_len + bv_offset) to the skb
+truesize, which charges the socket for the whole run-up inside the
+folio. A 64K send from 1.5MB into a 2MB THP folio adds about 1.6MB of
+truesize, and sk_wmem_queued fills long before any real memory is used.
+
+The visible effect is a socket that looks full: with a 2MB send buffer
+only 4 of 128 queued 64K sends complete before the sender blocks,
+versus 30 of 128 with the same buffer registered as 4K pages, and most
+pipelined send_zc requests come back short.
+
+Only the in-page part of the offset matters for how much memory a
+fragment ties up, so use offset_in_page(). This matches what
+zerocopy_fill_skb_from_iter() charges for the same data.
+
+Fixes: 57bebf807e2a ("io_uring/rsrc: optimise registered huge pages")
+Cc: stable@vger.kernel.org
+Signed-off-by: Louis Thiery <thiery.louis@gmail.com>
+Reviewed-by: Pavel Begunkov <asml.silence@gmail.com>
+Reported-by: Brian Martin <brayniac@gmail.com>
+Closes: https://lore.kernel.org/io-uring/CAC+fX10wVVSqGnfCg+aazorsCxB34sUDV-XJiBPd6R3Kuqc-7Q@mail.gmail.com/
+Tested-by: Brian Martin <brayniac@gmail.com>
+Link: https://patch.msgid.link/20261119232935.1708458-1-thiery.louis@gmail.com
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit fe9404bbdc58e9f127cedebef034fa367b25178f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ io_uring/net.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/io_uring/net.c b/io_uring/net.c
+index 367b42036f587..3de571e96c522 100644
+--- a/io_uring/net.c
++++ b/io_uring/net.c
+@@ -1491,7 +1491,12 @@ static int io_sg_from_iter(struct sk_buff *skb,
+ 		struct bio_vec v = mp_bvec_iter_bvec(from->bvec, bi);
+ 
+ 		copied += v.bv_len;
+-		truesize += PAGE_ALIGN(v.bv_len + v.bv_offset);
++		/*
++		 * bv_offset is relative to the folio for coalesced huge page
++		 * registrations, so only the in-page part of it matters for
++		 * how much memory this fragment ties up.
++		 */
++		truesize += PAGE_ALIGN(v.bv_len + offset_in_page(v.bv_offset));
+ 		__skb_fill_page_desc_noacc(shinfo, frag++, v.bv_page,
+ 					   v.bv_offset, v.bv_len);
+ 		bvec_iter_advance_single(from->bvec, &bi, v.bv_len);
+-- 
+2.47.3
+

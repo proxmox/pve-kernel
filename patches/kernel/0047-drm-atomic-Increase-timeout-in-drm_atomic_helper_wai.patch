@@ -27,7 +27,7 @@ Reviewed-by: Ville Syrjälä <ville.syrjala@linux.intel.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_helper.c
-index af02c409c2f60b31a22053c0fefced5b2361a41e..75e87c0b51f7e45623f8d1792e80d76e38576b93 100644
+index af02c409c2f60..75e87c0b51f7e 100644
 --- a/drivers/gpu/drm/drm_atomic_helper.c
 +++ b/drivers/gpu/drm/drm_atomic_helper.c
 @@ -1916,7 +1916,7 @@ drm_atomic_helper_wait_for_vblanks(struct drm_device *dev,
@@ -39,3 +39,6 @@ index af02c409c2f60b31a22053c0fefced5b2361a41e..75e87c0b51f7e45623f8d1792e80d76e
  
  		WARN(!ret, "[CRTC:%d:%s] vblank wait timed out\n",
  		     crtc->base.id, crtc->name);
+-- 
+2.47.3
+

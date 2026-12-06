@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shawn Shao <shawnq1@163.com>
+Date: Sat, 5 Dec 2026 04:08:43 +0000
+Subject: [PATCH] io_uring: enforce task restrictions on blind MSG_RING
+
+IORING_REGISTER_SEND_MSG_RING executes an embedded MSG_RING SQE
+without going through normal submission. This bypasses per-task SQE
+opcode restrictions and BPF filters.
+
+Apply the same checks to the embedded request before sending the message.
+
+Fixes: ed82f35b926b ("io_uring: allow registration of per-task restrictions")
+Link: https://gist.github.com/shaos26/5175f691637a55377f1ce5c1e4b57dba
+Signed-off-by: Shawn Shao <shawnq1@163.com>
+Link: https://patch.msgid.link/20261205040843.2911303-1-shawnq1@163.com
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+(cherry picked from commit fc66b07da5f49aed1740b2007bf69e8774e17a1b)
+[TL: resolved context around io_restriction_clone() in io_uring/io_uring.h]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ io_uring/io_uring.c | 28 ++--------------------------
+ io_uring/io_uring.h | 21 +++++++++++++++++++++
+ io_uring/register.c | 21 +++++++++++++++++++++
+ 3 files changed, 44 insertions(+), 26 deletions(-)
+
+diff --git a/io_uring/io_uring.c b/io_uring/io_uring.c
+index ecbf5840c6a46..fef03f4c4375d 100644
+--- a/io_uring/io_uring.c
++++ b/io_uring/io_uring.c
+@@ -1769,31 +1769,6 @@ static void io_queue_sqe_fallback(struct io_kiocb *req)
+ 	}
+ }
+ 
+-/*
+- * Check SQE restrictions (opcode and flags).
+- *
+- * Returns 'true' if SQE is allowed, 'false' otherwise.
+- */
+-static inline bool io_check_restriction(struct io_ring_ctx *ctx,
+-					struct io_kiocb *req,
+-					unsigned int sqe_flags)
+-{
+-	if (!(ctx->int_flags & IO_RING_F_OP_RESTRICTED))
+-		return true;
+-	if (!test_bit(req->opcode, ctx->restrictions.sqe_op))
+-		return false;
+-
+-	if ((sqe_flags & ctx->restrictions.sqe_flags_required) !=
+-	    ctx->restrictions.sqe_flags_required)
+-		return false;
+-
+-	if (sqe_flags & ~(ctx->restrictions.sqe_flags_allowed |
+-			  ctx->restrictions.sqe_flags_required))
+-		return false;
+-
+-	return true;
+-}
+-
+ static void io_init_drain(struct io_ring_ctx *ctx)
+ {
+ 	struct io_kiocb *head = ctx->submit_state.link.head;
+@@ -1891,7 +1866,8 @@ static int io_init_req(struct io_ring_ctx *ctx, struct io_kiocb *req,
+ 		}
+ 	}
+ 	if (unlikely(ctx->int_flags & (IO_RING_F_OP_RESTRICTED | IO_RING_F_DRAIN_ACTIVE | IO_RING_F_DRAIN_NEXT))) {
+-		if (!io_check_restriction(ctx, req, sqe_flags))
++		if (!io_check_restriction(&ctx->restrictions, req->opcode,
++					  sqe_flags))
+ 			return io_init_fail_req(req, -EACCES);
+ 		/* knock it to the slow queue path, will be drained there */
+ 		if (ctx->int_flags & IO_RING_F_DRAIN_ACTIVE)
+diff --git a/io_uring/io_uring.h b/io_uring/io_uring.h
+index 6b775842d1c91..a2547773cf852 100644
+--- a/io_uring/io_uring.h
++++ b/io_uring/io_uring.h
+@@ -214,6 +214,27 @@ bool __io_alloc_req_refill(struct io_ring_ctx *ctx);
+ void io_activate_pollwq(struct io_ring_ctx *ctx);
+ void io_restriction_clone(struct io_restriction *dst, struct io_restriction *src);
+ 
++/* Check SQE restrictions (opcode and flags). */
++static inline bool io_check_restriction(const struct io_restriction *restrictions,
++					u8 opcode, unsigned int sqe_flags)
++{
++	if (!restrictions->op_registered)
++		return true;
++	if (!test_bit(opcode, restrictions->sqe_op))
++		return false;
++
++	if ((sqe_flags & restrictions->sqe_flags_required) !=
++	    restrictions->sqe_flags_required)
++		return false;
++
++	if (sqe_flags & ~(restrictions->sqe_flags_allowed |
++			  restrictions->sqe_flags_required))
++		return false;
++
++	return true;
++}
++
++
+ static inline void io_lockdep_assert_cq_locked(struct io_ring_ctx *ctx)
+ {
+ #if defined(CONFIG_PROVE_LOCKING)
+diff --git a/io_uring/register.c b/io_uring/register.c
+index 4086ff65f6814..7193401d09a04 100644
+--- a/io_uring/register.c
++++ b/io_uring/register.c
+@@ -1070,7 +1070,10 @@ struct file *io_uring_register_get_file(unsigned int fd, bool registered)
+ 
+ static int io_uring_register_send_msg_ring(void __user *arg, unsigned int nr_args)
+ {
++	struct io_restriction *restrictions = current->io_uring_restrict;
+ 	struct io_uring_sqe sqe;
++	struct io_kiocb req = {};
++	int ret;
+ 
+ 	if (!arg || nr_args != 1)
+ 		return -EINVAL;
+@@ -1082,6 +1085,24 @@ static int io_uring_register_send_msg_ring(void __user *arg, unsigned int nr_arg
+ 	if (sqe.opcode != IORING_OP_MSG_RING)
+ 		return -EINVAL;
+ 
++	if (restrictions) {
++		/* Apply per-task SQE policy to the embedded operation. */
++		if (!io_check_restriction(restrictions, sqe.opcode, sqe.flags))
++			return -EACCES;
++
++		req.opcode = sqe.opcode;
++		req.flags = (__force io_req_flags_t)sqe.flags;
++		req.cqe.user_data = sqe.user_data;
++		if (restrictions->bpf_filters) {
++			struct io_bpf_filter __rcu **filters =
++				restrictions->bpf_filters->filters;
++
++			ret = io_uring_run_bpf_filters(filters, &req);
++			if (ret)
++				return ret;
++		}
++	}
++
+ 	return io_uring_sync_msg_ring(&sqe);
+ }
+ 
+-- 
+2.47.3
+

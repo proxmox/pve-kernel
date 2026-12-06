@@ -24,10 +24,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 12 insertions(+)
 
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index dac6c89bc3cc96d50dffead11a10bf88991db1be..564a20f10b48adc698ec16829641f507123f0fa6 100644
+index 1fc2a2c4612a1..273ab0fff45a9 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
-@@ -1941,6 +1941,18 @@ static int npf_interception(struct kvm_vcpu *vcpu)
+@@ -1954,6 +1954,18 @@ static int npf_interception(struct kvm_vcpu *vcpu)
  		}
  	}
  
@@ -46,3 +46,6 @@ index dac6c89bc3cc96d50dffead11a10bf88991db1be..564a20f10b48adc698ec16829641f507
  	if (sev_snp_guest(vcpu->kvm) && (error_code & PFERR_GUEST_ENC_MASK))
  		error_code |= PFERR_PRIVATE_ACCESS;
  
+-- 
+2.47.3
+

@@ -13,17 +13,20 @@ the Dell PowerEdge R610 and HP ProLiant DL360 G7 the links then fail to
 come back, devices behind those ports disappear, and the R610 hits a
 fatal PCIe error during boot. Some NVMe setups lose their drive too.
 
-The fix pending upstream only skips ports without an active link and
-does not help in most of the reported cases. Restore the quirk as
+The upstream follow-up ff8a969f7dc8 ("PCI: Skip Target Speed quirk on
+clamped ports with no link") only skips ports without an active link
+and does not help in most of the reported cases. Restore the quirk as
 shipped up to 7.0.14-6, which affected users confirm working.
 
+[TL: also revert 80bdca89ee1a, Ubuntu's backport of ff8a969f7dc8, which
+ builds on d7eadf2ed132]
 Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
 ---
- drivers/pci/quirks.c | 51 ++++++++++++++++++++++++++++----------------
- 1 file changed, 33 insertions(+), 18 deletions(-)
+ drivers/pci/quirks.c | 57 ++++++++++++++++++++++++++------------------
+ 1 file changed, 34 insertions(+), 23 deletions(-)
 
 diff --git a/drivers/pci/quirks.c b/drivers/pci/quirks.c
-index 51c61bd1a5e0542580cea90624dbec81b0bde200..da42311ceef7ecc3ea44410b90490fa9fcb0b22a 100644
+index 9ba612b331740..916556145a0d6 100644
 --- a/drivers/pci/quirks.c
 +++ b/drivers/pci/quirks.c
 @@ -80,10 +80,11 @@ static bool pcie_lbms_seen(struct pci_dev *dev, u16 lnksta)
@@ -42,7 +45,7 @@ index 51c61bd1a5e0542580cea90624dbec81b0bde200..da42311ceef7ecc3ea44410b90490fa9
   *
   * Otherwise revert the speed to the original setting and request a retrain
   * again to remove any residual state, ignoring the result as it's supposed
-@@ -94,37 +95,51 @@ static bool pcie_lbms_seen(struct pci_dev *dev, u16 lnksta)
+@@ -94,41 +95,51 @@ static bool pcie_lbms_seen(struct pci_dev *dev, u16 lnksta)
   */
  int pcie_failed_link_retrain(struct pci_dev *dev)
  {
@@ -61,7 +64,12 @@ index 51c61bd1a5e0542580cea90624dbec81b0bde200..da42311ceef7ecc3ea44410b90490fa9
  
  	pcie_capability_read_word(dev, PCI_EXP_LNKSTA, &lnksta);
 -	pcie_capability_read_word(dev, PCI_EXP_LNKCTL2, &oldlnkctl2);
- 	if (!(lnksta & PCI_EXP_LNKSTA_DLLLA) && pcie_lbms_seen(dev, lnksta)) {
+-	if (lnksta & PCI_EXP_LNKSTA_DLLLA) {
+-		;
+-	} else if (PCIE_LNKCTL2_TLS2SPEED(oldlnkctl2) == PCIE_SPEED_2_5GT) {
+-		return ret;
+-	} else if (pcie_lbms_seen(dev, lnksta)) {
++	if (!(lnksta & PCI_EXP_LNKSTA_DLLLA) && pcie_lbms_seen(dev, lnksta)) {
 +		u16 oldlnkctl2;
 +
  		pci_info(dev, "broken device, retraining non-functional downstream link at 2.5GT/s\n");
@@ -108,3 +116,6 @@ index 51c61bd1a5e0542580cea90624dbec81b0bde200..da42311ceef7ecc3ea44410b90490fa9
  	return ret;
  }
  
+-- 
+2.47.3
+

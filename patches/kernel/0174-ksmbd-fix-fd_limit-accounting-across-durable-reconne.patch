@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Namjae Jeon <linkinjeon@kernel.org>
+Date: Tue, 20 Oct 2026 10:19:19 +0900
+Subject: [PATCH] ksmbd: fix fd_limit accounting across durable reconnects
+
+[ Upstream commit df5c868f6b80ca16c171cfac5e4e6c9be83ba4c2 ]
+
+A disconnected durable handle keeps its ksmbd_file and the fd_limit
+reservation taken at its initial open. Reconnecting allocates another
+volatile ID and takes another reservation for the same file. Final close
+returns only one reservation, so repeated reconnects permanently reduce
+the server-wide open-file budget.
+
+Move reservation into ksmbd_open_fd() and release it on every creation
+failure. Keep the reservation until final close, including while a durable
+handle is disconnected. Make ID allocation independent of fd_limit so
+reconnects neither consume nor return slots. This also avoids returning an
+unreserved slot when persistent ID allocation fails.
+
+New opens continue to return -EMFILE when the budget is exhausted, keeping
+the existing STATUS_INSUFFICIENT_RESOURCES mapping.
+
+Fixes: c8efcc786146 ("ksmbd: add support for durable handles v1/v2")
+Reported-by: Mohammed <mohammed.saad.alquraini@gmail.com>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit ae467f681bfbb29b9edb07f349ed889d5e690547)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/smb/server/vfs_cache.c | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/fs/smb/server/vfs_cache.c b/fs/smb/server/vfs_cache.c
+index 23d088aeff177..865752ba3ad25 100644
+--- a/fs/smb/server/vfs_cache.c
++++ b/fs/smb/server/vfs_cache.c
+@@ -815,11 +815,6 @@ static int __open_id(struct ksmbd_file_table *ft, struct ksmbd_file *fp,
+ 	u64			id = 0;
+ 	int			ret;
+ 
+-	if (type == OPEN_ID_TYPE_VOLATILE_ID && fd_limit_depleted()) {
+-		__open_id_set(fp, KSMBD_NO_FID, type);
+-		return -EMFILE;
+-	}
+-
+ 	idr_preload(KSMBD_DEFAULT_GFP);
+ 	write_lock(&ft->lock);
+ 	ret = idr_alloc_cyclic(ft->idr, fp, KSMBD_START_FID, INT_MAX - 1,
+@@ -829,7 +824,6 @@ static int __open_id(struct ksmbd_file_table *ft, struct ksmbd_file *fp,
+ 		ret = 0;
+ 	} else {
+ 		id = KSMBD_NO_FID;
+-		fd_limit_close();
+ 	}
+ 
+ 	__open_id_set(fp, id, type);
+@@ -849,10 +843,15 @@ struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp)
+ 	struct ksmbd_file *fp;
+ 	int ret;
+ 
++	/* Durable reconnects reuse the slot held for the lifetime of fp. */
++	if (fd_limit_depleted())
++		return ERR_PTR(-EMFILE);
++
+ 	fp = kmem_cache_zalloc(filp_cache, KSMBD_DEFAULT_GFP);
+ 	if (!fp) {
+ 		pr_err("Failed to allocate memory\n");
+-		return ERR_PTR(-ENOMEM);
++		ret = -ENOMEM;
++		goto err_fd_limit;
+ 	}
+ 
+ 	INIT_LIST_HEAD(&fp->blocked_works);
+@@ -902,6 +901,8 @@ struct ksmbd_file *ksmbd_open_fd(struct ksmbd_work *work, struct file *filp)
+ 	ksmbd_tree_connect_put(fp->tcon);
+ 	ksmbd_conn_put(fp->conn);
+ 	kmem_cache_free(filp_cache, fp);
++err_fd_limit:
++	fd_limit_close();
+ 	return ERR_PTR(ret);
+ }
+ 
+-- 
+2.47.3
+

@@ -26,7 +26,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 1 insertion(+)
 
 diff --git a/arch/x86/kvm/vmx/hyperv_evmcs.h b/arch/x86/kvm/vmx/hyperv_evmcs.h
-index fc7c4e7bd1bfb190c468a3ee812b4699b2b73909..bc08fe40590e9af458dd65c51c8b46d3cbacb2ae 100644
+index fc7c4e7bd1bfb..bc08fe40590e9 100644
 --- a/arch/x86/kvm/vmx/hyperv_evmcs.h
 +++ b/arch/x86/kvm/vmx/hyperv_evmcs.h
 @@ -87,6 +87,7 @@
@@ -37,3 +37,6 @@ index fc7c4e7bd1bfb190c468a3ee812b4699b2b73909..bc08fe40590e9af458dd65c51c8b46d3
  	 SECONDARY_EXEC_ENCLS_EXITING)
  
  #define EVMCS1_SUPPORTED_3RDEXEC (0ULL)
+-- 
+2.47.3
+

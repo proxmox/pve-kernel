@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Thu, 3 Dec 2026 15:26:16 -0500
+Subject: [PATCH] bpf: Reject raw tracepoint links on coming modules
+
+bpf_raw_tp_link_release() hits a use-after-free on link->btp if the
+tracepoint's module fails to load after the link was created.
+
+link->btp points into the module's data, and the link holds a module
+reference to keep it valid. But a failed load frees the module without
+checking refcnt, and try_module_get() in bpf_get_raw_tracepoint_module()
+succeeds for a module in MODULE_STATE_COMING:
+
+    module load                       raw tracepoint link
+    ===========                       ===================
+    prepare_coming_module()
+      bpf_event_notify()
+        list_add()
+                                      bpf_raw_tp_link_attach()
+                                        bpf_get_raw_tracepoint()
+                                          try_module_get()
+                                        link->btp = btp
+    do_init_module()
+      mod->init() fails
+      free_module()
+                                      bpf_raw_tp_link_release()
+                                        bpf_probe_unregister()
+                                          btp->tp
+                                            /* use after free */
+
+The fix used here is to pin a module only once it is live, as
+btf_try_get_module() does.
+
+Fixes: a38d1107f937 ("bpf: support raw tracepoints in modules")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261203202617.31741-2-mason@kernel.org
+(cherry picked from commit fd535e97a1f3718bb744a6da9ba83ec80c6beb54)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/bpf_trace.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/trace/bpf_trace.c b/kernel/trace/bpf_trace.c
+index 243969b77e36b..47163596edbb4 100644
+--- a/kernel/trace/bpf_trace.c
++++ b/kernel/trace/bpf_trace.c
+@@ -63,7 +63,9 @@ static struct bpf_raw_event_map *bpf_get_raw_tracepoint_module(const char *name)
+ 		for (i = 0; i < btm->module->num_bpf_raw_events; ++i) {
+ 			btp = &btm->module->bpf_raw_events[i];
+ 			if (!strcmp(btp->tp->name, name)) {
+-				if (try_module_get(btm->module))
++				/* A failed load frees the module despite references */
++				if (btm->module->state == MODULE_STATE_LIVE &&
++				    try_module_get(btm->module))
+ 					ret = btp;
+ 				goto out;
+ 			}
+-- 
+2.47.3
+

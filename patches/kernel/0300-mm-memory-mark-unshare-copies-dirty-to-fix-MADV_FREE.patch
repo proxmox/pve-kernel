@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Wade <danjwade95@gmail.com>
+Date: Tue, 17 Nov 2026 20:36:22 +1030
+Subject: [PATCH] mm/memory: mark unshare copies dirty to fix MADV_FREE data
+ loss
+
+wp_page_copy() only calls pte_mkdirty() for write faults, so the copy it
+makes for FAULT_FLAG_UNSHARE comes out clean. Nothing marks the folio
+dirty either and there is no swap entry.
+
+Unshare faults come from R/O GUP pins, like process_vm_readv() on a page
+shared with a child. If the process forks after the pin is gone,
+MADV_FREE in one of them marks the folio lazyfree and reclaim frees it.
+The other process then reads zeroes.
+
+Mark the copy's PTE dirty. pte_mkdirty() also sets soft-dirty on x86, so
+take soft-dirty from the old PTE in both directions.
+
+Side effect: smaps and numa_maps count an unshare copy as Private_Dirty
+or Shared_Dirty rather than _Clean.
+
+Fixes: c89357e27f20 ("mm: support GUP-triggered unsharing of anonymous pages")
+Suggested-by: David Hildenbrand (Arm) <david@kernel.org>
+Cc: stable@vger.kernel.org
+Signed-off-by: Daniel Wade <danjwade95@gmail.com>
+Reviewed-by: David Hildenbrand (Arm) <david@kernel.org>
+Link: https://patch.msgid.link/20261117100622.807-1-danjwade95@gmail.com
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+(cherry picked from commit e81dfb6df941a84ec004b1eff0a5492ca919d537)
+[TL: adjusted context for 7.0 wp_page_copy()]
+[TL: kept Ubuntu-7.0.0-51.51 pte_uffd/pte_mkuffd helpers]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ mm/memory.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/mm/memory.c b/mm/memory.c
+index c4eedd1ba96a5..0fe88fff2880c 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -3864,8 +3864,11 @@ static vm_fault_t wp_page_copy(struct vm_fault *vmf)
+ 		entry = folio_mk_pte(new_folio, vma->vm_page_prot);
+ 		entry = pte_sw_mkyoung(entry);
+ 		if (unlikely(unshare)) {
++			entry = pte_mkdirty(entry);
+ 			if (pte_soft_dirty(vmf->orig_pte))
+ 				entry = pte_mksoft_dirty(entry);
++			else
++				entry = pte_clear_soft_dirty(entry);
+ 			if (pte_uffd(vmf->orig_pte))
+ 				entry = pte_mkuffd(entry);
+ 		} else {
+-- 
+2.47.3
+

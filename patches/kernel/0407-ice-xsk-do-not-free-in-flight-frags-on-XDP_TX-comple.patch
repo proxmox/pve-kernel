@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maciej Fijalkowski <maciej.fijalkowski@intel.com>
+Date: Mon, 2 Nov 2026 13:49:45 +0100
+Subject: [PATCH] ice: xsk: do not free in-flight frags on XDP_TX completion
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ice_xmit_xdp_tx_zc() takes the frags of a multi-buffer frame off
+pool->xskb_list but leaves XDP_FLAGS_HAS_FRAGS set on the head. When
+the head completes, xsk_buff_free() frees whatever is on the list at
+that point, which are the frags of a frame still being received.
+
+If ice_xmit_xdp_tx_zc() completes such a head while cleaning the ring
+before sending another frame, xsk_buff_get_frag() returns NULL and
+xsk_buff_xdp_get_dma() dereferences it.
+
+Clear the flag on the head once its frags are on the ring. As
+xdp_get_buff_len() then covers only the head, count Rx bytes before
+running the XDP program, like libeth does.
+
+Fixes: eeb2b5381038 ("ice: xsk: Tx multi-buffer support")
+Signed-off-by: Maciej Fijalkowski <maciej.fijalkowski@intel.com>
+Reviewed-by: Björn Töpel <bjorn@kernel.org>
+Link: https://patch.msgid.link/20261102124950.958345-5-maciej.fijalkowski@intel.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit 5a9b5e315e101dfa02af5d8d3b27d893ba3e5566)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/ice/ice_xsk.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/intel/ice/ice_xsk.c b/drivers/net/ethernet/intel/ice/ice_xsk.c
+index 0643017541c35..96c0c4e14465e 100644
+--- a/drivers/net/ethernet/intel/ice/ice_xsk.c
++++ b/drivers/net/ethernet/intel/ice/ice_xsk.c
+@@ -493,6 +493,11 @@ static int ice_xmit_xdp_tx_zc(struct xdp_buff *xdp,
+ 	tx_desc->cmd_type_offset_bsz |=
+ 		cpu_to_le64(ICE_TX_DESC_CMD_EOP << ICE_TXD_QW1_CMD_S);
+ 
++	/* Each frag is now freed via its own Tx buffer. Completing the head
++	 * must not release what is on the pool's frag list at that time.
++	 */
++	xdp_buff_clear_frags_flag(head);
++
+ 	return ICE_XDP_TX;
+ 
+ busy:
+@@ -592,6 +597,7 @@ int ice_clean_rx_irq_zc(struct ice_rx_ring *rx_ring,
+ 		struct sk_buff *skb;
+ 		u16 stat_err_bits;
+ 		u16 vlan_tci;
++		u32 xdp_len;
+ 
+ 		rx_desc = ICE_RX_DESC(rx_ring, ntc);
+ 
+@@ -631,6 +637,7 @@ int ice_clean_rx_irq_zc(struct ice_rx_ring *rx_ring,
+ 
+ 		((struct libeth_xdp_buff *)first)->desc = rx_desc;
+ 
++		xdp_len = xdp_get_buff_len(first);
+ 		xdp_res = ice_run_xdp_zc(rx_ring, first, xdp_prog, xdp_ring,
+ 					 xsk_pool);
+ 		if (likely(xdp_res & (ICE_XDP_TX | ICE_XDP_REDIR))) {
+@@ -645,7 +652,7 @@ int ice_clean_rx_irq_zc(struct ice_rx_ring *rx_ring,
+ 			goto construct_skb;
+ 		}
+ 
+-		total_rx_bytes += xdp_get_buff_len(first);
++		total_rx_bytes += xdp_len;
+ 		total_rx_packets++;
+ 
+ 		first = NULL;
+-- 
+2.47.3
+

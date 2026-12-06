@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wahid Khan <wahidzk0091@gmail.com>
+Date: Wed, 25 Nov 2026 14:27:04 -0500
+Subject: [PATCH] ksmbd: refuse to read a handle that is not open for reading
+
+[ Upstream commit 2fd145f8865bb1a6c38a3dc68fa44290008789d8 ]
+
+smb2_create_open_flags() picks the open mode from the read and write
+bits of the desired access. FILE_EXECUTE and FILE_READ_ATTRIBUTES select
+neither, so a request for FILE_WRITE_DATA | FILE_EXECUTE |
+FILE_READ_ATTRIBUTES opens the file O_WRONLY.
+
+smb2_read() accepts FILE_READ_ATTRIBUTES and ksmbd_vfs_read() accepts
+FILE_EXECUTE, so a later READ on that handle passes both checks and
+reaches __kernel_read() on a file that has no FMODE_READ:
+
+  WARNING: fs/read_write.c:518 at __kernel_read
+   __kernel_read
+   ksmbd_vfs_read
+   smb2_read
+   handle_ksmbd_work
+
+Any client that can open a file with write access on a share, including
+a guest session, can trigger it; with panic_on_warn it takes the machine
+down.
+
+Return STATUS_ACCESS_DENIED when the file is not readable.
+
+Fixes: f44158485826 ("cifsd: add file operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Wahid Khan <wahidzk0091@gmail.com>
+Reviewed-by: Ian Bridges <icb@fastmail.org>
+Tested-by: Ian Bridges <icb@fastmail.org>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+[ sashal: adjusted context: the new FMODE_READ check is inserted before this tree's if (!work->tcon->posix_extensions) { line instead of upstream's if (!fp->is_posix_ctxt) {. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit eb1928f55ab9c9a5b155b901191a09859acc492c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/smb/server/vfs.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 6efb28049e28e..2ac1b8c906053 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -368,6 +368,10 @@ int ksmbd_vfs_read(struct ksmbd_work *work, struct ksmbd_file *fp, size_t count,
+ 	if (ksmbd_stream_fd(fp))
+ 		return ksmbd_vfs_stream_read(fp, rbuf, pos, count);
+ 
++	/* The access granted on open can include FILE_EXECUTE for a write-only file */
++	if (!(filp->f_mode & FMODE_READ))
++		return -EACCES;
++
+ 	if (!work->tcon->posix_extensions) {
+ 		int ret;
+ 
+-- 
+2.47.3
+

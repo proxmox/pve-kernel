@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linfeng Sun <linfeng.sun.dev@gmail.com>
+Date: Sat, 12 Sep 2026 22:59:24 +0800
+Subject: [PATCH] vhost: fix dirty logging for in-order used ring entries
+
+With VIRTIO_F_IN_ORDER, one used ring element can represent multiple
+buffers, so vhost_add_used_n_in_order() can write consecutive elements to
+nonadjacent slots. Dirty logging combines the initial slot with a length
+based on the final position, which can miss written elements or log past
+the end of the ring.
+
+Replay nheads[] after the write barrier and log the written slots,
+coalescing adjacent elements and splitting at gaps and wraps.
+
+Fixes: 67a873df0c41 ("vhost: basic in order support")
+Signed-off-by: Linfeng Sun <linfeng.sun.dev@gmail.com>
+Message-ID: <20260912-fix-log_write-v1-1-72c23db01268@gmail.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+(cherry picked from commit bfcde6b64769bc168037b8bd882de4def4b2b3f4)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/vhost/vhost.c | 30 +++++++++++++++++++++++-------
+ 1 file changed, 23 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/vhost/vhost.c b/drivers/vhost/vhost.c
+index 6e72e72c3a178..5a5a87168a800 100644
+--- a/drivers/vhost/vhost.c
++++ b/drivers/vhost/vhost.c
+@@ -3131,7 +3131,6 @@ static int vhost_add_used_n_in_order(struct vhost_virtqueue *vq,
+ 		return -EINVAL;
+ 
+ 	start = vq->last_used_idx & (vq->num - 1);
+-	used = vq->used->ring + start;
+ 
+ 	for (i = 0; i < count; i++) {
+ 		if (vhost_put_used(vq, &heads[i], start, 1)) {
+@@ -3144,14 +3143,31 @@ static int vhost_add_used_n_in_order(struct vhost_virtqueue *vq,
+ 	}
+ 
+ 	if (unlikely(vq->log_used)) {
++		unsigned int log_count = 0;
++		int log_start = 0, next;
++
+ 		/* Make sure data is seen before log. */
+ 		smp_wmb();
+-		/* Log used ring entry write. */
+-		log_used(vq, ((void __user *)used - (void __user *)vq->used),
+-			 (vq->num - start) * sizeof *used);
+-		if (start + count > vq->num)
+-			log_used(vq, 0,
+-				 (start + count - vq->num) * sizeof *used);
++		/* Log contiguous runs of used ring entries that were written. */
++		start = vq->last_used_idx & (vq->num - 1);
++		for (i = 0; i < count; i++) {
++			if (!log_count)
++				log_start = start;
++			log_count++;
++
++			next = start + nheads[i];
++			if (next >= vq->num)
++				next -= vq->num;
++			if (i + 1 == count || next != start + 1) {
++				used = vq->used->ring + log_start;
++				log_used(vq,
++					 ((void __user *)used -
++					  (void __user *)vq->used),
++					 log_count * sizeof(*used));
++				log_count = 0;
++			}
++			start = next;
++		}
+ 	}
+ 
+ 	old = vq->last_used_idx;
+-- 
+2.47.3
+

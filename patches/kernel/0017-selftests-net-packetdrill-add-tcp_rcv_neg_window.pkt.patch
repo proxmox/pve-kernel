@@ -17,7 +17,7 @@ Link: https://lore.kernel.org/20260309-tcp_rfc7323_retract_wnd_rfc-v3-6-4c7f96b1
 
 diff --git a/tools/testing/selftests/net/packetdrill/tcp_rcv_neg_window.pkt b/tools/testing/selftests/net/packetdrill/tcp_rcv_neg_window.pkt
 new file mode 100644
-index 0000000000000000000000000000000000000000..15a9b4938f16d175ac54f3fd192ed2b59b0a4399
+index 0000000000000..15a9b4938f16d
 --- /dev/null
 +++ b/tools/testing/selftests/net/packetdrill/tcp_rcv_neg_window.pkt
 @@ -0,0 +1,26 @@
@@ -47,3 +47,6 @@ index 0000000000000000000000000000000000000000..15a9b4938f16d175ac54f3fd192ed2b5
 +
 +  +.1 %{ assert tcpi_state == TCP_CLOSE, tcpi_state }%
 +
+-- 
+2.47.3
+

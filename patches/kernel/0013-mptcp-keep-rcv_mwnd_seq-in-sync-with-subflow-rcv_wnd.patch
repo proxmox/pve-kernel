@@ -18,7 +18,7 @@ Link: https://lore.kernel.org/20260309-tcp_rfc7323_retract_wnd_rfc-v3-2-4c7f96b1
  1 file changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/net/mptcp/options.c b/net/mptcp/options.c
-index a7f048afc8440bc3c6f12bd07fc02b74591efc4e..19da99539e2b2a6a10265fd5da7636383b5b7854 100644
+index a7f048afc8440..19da99539e2b2 100644
 --- a/net/mptcp/options.c
 +++ b/net/mptcp/options.c
 @@ -1127,6 +1127,7 @@ static void rwin_update(struct mptcp_sock *msk, struct sock *ssk,
@@ -41,3 +41,6 @@ index a7f048afc8440bc3c6f12bd07fc02b74591efc4e..19da99539e2b2a6a10265fd5da763638
  
  		/* Make sure we do not exceed the maximum possible
  		 * scaled window.
+-- 
+2.47.3
+

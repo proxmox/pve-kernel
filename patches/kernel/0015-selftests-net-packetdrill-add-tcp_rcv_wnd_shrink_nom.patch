@@ -25,7 +25,7 @@ Link: https://lore.kernel.org/20260309-tcp_rfc7323_retract_wnd_rfc-v3-4-4c7f96b1
 
 diff --git a/tools/testing/selftests/net/packetdrill/tcp_rcv_wnd_shrink_nomem.pkt b/tools/testing/selftests/net/packetdrill/tcp_rcv_wnd_shrink_nomem.pkt
 new file mode 100644
-index 0000000000000000000000000000000000000000..69b060c548eac50f5dc5c034c90f0b8eae4b4fa6
+index 0000000000000..69b060c548eac
 --- /dev/null
 +++ b/tools/testing/selftests/net/packetdrill/tcp_rcv_wnd_shrink_nomem.pkt
 @@ -0,0 +1,132 @@
@@ -161,3 +161,6 @@ index 0000000000000000000000000000000000000000..69b060c548eac50f5dc5c034c90f0b8e
 +    * > .  2001:2001(0) ack 1082001
 +// Check LINUX_MIB_TCPZEROWINDOWDROP has been incremented again
 +   +0 `nstat -s | grep TcpExtTCPZeroWindowDrop| grep -q " 3 "`
+-- 
+2.47.3
+

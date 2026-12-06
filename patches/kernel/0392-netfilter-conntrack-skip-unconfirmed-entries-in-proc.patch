@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yiran Qiu <eritque-arcus@ikuyo.dev>
+Date: Tue, 17 Nov 2026 13:11:40 -0500
+Subject: [PATCH] netfilter: conntrack: skip unconfirmed entries in
+ /proc/net/nf_conntrack
+
+ct_seq_show() takes a reference on a conntrack it found by a lockless
+walk of the hash table, but never checks that the conntrack is
+confirmed.  nf_conntrack is SLAB_TYPESAFE_BY_RCU, so between
+ct_get_next() and refcount_inc_not_zero() the entry can be freed and
+its slot reused by init_conntrack() for a new, unconfirmed conntrack.
+The increment then succeeds and the dump prints a conntrack that is not
+in any table.  nf_ct_key_equal(), gc_worker_skip_ct() and early_drop()
+reject unconfirmed entries for this reason.
+
+Since commit 2ad9d7747c10 ("netfilter: conntrack: free extension area
+immediately") this is also a use-after-free.  An unconfirmed conntrack
+can still grow its extension area, for example when an nft ct helper
+object attaches a helper, and nf_ct_ext_add() then frees the old
+ct->ext through krealloc().  seq_print_acct() and ct_show_delta_time()
+read ct->ext without a lock, so the dump can read the freed buffer and
+print what it finds there as counters or a time delta.
+
+Skip entries that are not confirmed.
+
+Found with afb-afl, an LLM-driven kernel audit/repro pipeline; the fix
+and this changelog were also drafted with LLM assistance.  Reproduced
+on a KASAN build of mainline (v7.4-rc3+) that carried timing counters
+in ct_seq_show() (two ktime_get() per entry) but no added delay: an
+unprivileged user in its own user and network namespace churns UDP
+flows through an nft ct helper object while reading
+/proc/net/nf_conntrack, and KASAN reported a slab-use-after-free in
+ct_seq_show() after 9 and 41 minutes in two runs.  The same build with
+this patch ran the reproducer for 60 minutes with no report.  With only
+this patch applied to a KASAN build, the conntrack_resize.sh selftest,
+which compares /proc/net/nf_conntrack with ctnetlink dumps, passed in
+three runs.
+
+Fixes: ea781f197d6a ("netfilter: nf_conntrack: use SLAB_DESTROY_BY_RCU and get rid of call_rcu()")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yiran Qiu <eritque-arcus@ikuyo.dev>
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+(cherry picked from commit 09ef4f3696ff1ef50ff5fcf521ac33a7d4317246)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/netfilter/nf_conntrack_standalone.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/net/netfilter/nf_conntrack_standalone.c b/net/netfilter/nf_conntrack_standalone.c
+index 207b240b14e5d..8084a1cc63427 100644
+--- a/net/netfilter/nf_conntrack_standalone.c
++++ b/net/netfilter/nf_conntrack_standalone.c
+@@ -316,6 +316,9 @@ static int ct_seq_show(struct seq_file *s, void *v)
+ 	/* load ->status after refcount increase */
+ 	smp_acquire__after_ctrl_dep();
+ 
++	if (!nf_ct_is_confirmed(ct))
++		goto release;
++
+ 	if (nf_ct_should_gc(ct)) {
+ 		struct ct_iter_state *st = s->private;
+ 
+-- 
+2.47.3
+

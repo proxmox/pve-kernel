@@ -20,7 +20,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  3 files changed, 14 insertions(+), 3 deletions(-)
 
 diff --git a/arch/x86/include/asm/vmx.h b/arch/x86/include/asm/vmx.h
-index ecc3b90554fb312a10d476eb64151fd50b919a71..df80091f3557a143891c124a1b241aee045577e4 100644
+index ecc3b90554fb3..df80091f3557a 100644
 --- a/arch/x86/include/asm/vmx.h
 +++ b/arch/x86/include/asm/vmx.h
 @@ -543,6 +543,7 @@ enum vmcs_field {
@@ -42,10 +42,10 @@ index ecc3b90554fb312a10d476eb64151fd50b919a71..df80091f3557a143891c124a1b241aee
  #define EPT_VIOLATION_RWX_TO_PROT(__epte) (((__epte) & VMX_EPT_RWX_MASK) << 3)
  #define EPT_VIOLATION_USER_EXEC_TO_PROT(__epte) (((__epte) & VMX_EPT_USER_EXECUTABLE_MASK) >> 4)
 diff --git a/arch/x86/kvm/mmu/paging_tmpl.h b/arch/x86/kvm/mmu/paging_tmpl.h
-index 0832d7432b528c7d6d3819257c66c81054ef9ec1..bfc538b03e4c0dcaffcc7763e913e6c44dacd9e2 100644
+index 23923a7723559..376b4db45f61e 100644
 --- a/arch/x86/kvm/mmu/paging_tmpl.h
 +++ b/arch/x86/kvm/mmu/paging_tmpl.h
-@@ -496,6 +496,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
+@@ -505,6 +505,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
  	 *         out of date if it is serving an EPT misconfiguration.
  	 * [5:3] - Calculated by the page walk of the guest EPT page tables
  	 * [7:8] - Derived from "fault stage" access bits
@@ -54,7 +54,7 @@ index 0832d7432b528c7d6d3819257c66c81054ef9ec1..bfc538b03e4c0dcaffcc7763e913e6c4
  	 * The other bits are set to 0.
  	 */
 diff --git a/arch/x86/kvm/vmx/nested.c b/arch/x86/kvm/vmx/nested.c
-index 0d555c39ca19a65b04d97c9c4a228ddcaaafbda2..29a37d386e85b0359d26ca080ccaac0a57e97511 100644
+index 9ac54505393e3..4d18e02e06835 100644
 --- a/arch/x86/kvm/vmx/nested.c
 +++ b/arch/x86/kvm/vmx/nested.c
 @@ -452,8 +452,13 @@ static void nested_ept_inject_page_fault(struct kvm_vcpu *vcpu,
@@ -73,7 +73,7 @@ index 0d555c39ca19a65b04d97c9c4a228ddcaaafbda2..29a37d386e85b0359d26ca080ccaac0a
  
  			exit_qualification = fault->exit_qualification & ~mask;
  
-@@ -7270,7 +7275,8 @@ static void nested_vmx_setup_secondary_ctls(u32 ept_caps,
+@@ -7271,7 +7276,8 @@ static void nested_vmx_setup_secondary_ctls(u32 ept_caps,
  			VMX_EPT_PAGE_WALK_5_BIT |
  			VMX_EPTP_WB_BIT |
  			VMX_EPT_INVEPT_BIT |
@@ -83,3 +83,6 @@ index 0d555c39ca19a65b04d97c9c4a228ddcaaafbda2..29a37d386e85b0359d26ca080ccaac0a
  
  		msrs->ept_caps &= ept_caps;
  		msrs->ept_caps |= VMX_EPT_EXTENT_GLOBAL_BIT |
+-- 
+2.47.3
+

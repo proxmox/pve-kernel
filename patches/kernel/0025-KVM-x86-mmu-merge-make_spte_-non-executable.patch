@@ -15,7 +15,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 11 insertions(+), 9 deletions(-)
 
 diff --git a/arch/x86/kvm/mmu/spte.c b/arch/x86/kvm/mmu/spte.c
-index 85a0473809b0ec6e9e190fb69666285bc84701d8..e9dc0ae442742bd90bb6e5c03c4cfe5e0bebaff9 100644
+index 85a0473809b0e..e9dc0ae442742 100644
 --- a/arch/x86/kvm/mmu/spte.c
 +++ b/arch/x86/kvm/mmu/spte.c
 @@ -317,14 +317,16 @@ static u64 modify_spte_protections(u64 spte, u64 set, u64 clear)
@@ -61,3 +61,6 @@ index 85a0473809b0ec6e9e190fb69666285bc84701d8..e9dc0ae442742bd90bb6e5c03c4cfe5e
  
  	return huge_spte;
  }
+-- 
+2.47.3
+

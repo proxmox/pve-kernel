@@ -25,7 +25,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  6 files changed, 36 insertions(+), 23 deletions(-)
 
 diff --git a/arch/x86/include/asm/kvm_host.h b/arch/x86/include/asm/kvm_host.h
-index 143c38b3f8eae56e2809117b2771de15132c92a1..54efda3a395ede00e2650b24c36edfb0759556ba 100644
+index 143c38b3f8eae..54efda3a395ed 100644
 --- a/arch/x86/include/asm/kvm_host.h
 +++ b/arch/x86/include/asm/kvm_host.h
 @@ -2004,6 +2004,10 @@ struct kvm_x86_nested_ops {
@@ -40,7 +40,7 @@ index 143c38b3f8eae56e2809117b2771de15132c92a1..54efda3a395ede00e2650b24c36edfb0
  	int (*enable_evmcs)(struct kvm_vcpu *vcpu,
  			    uint16_t *vmcs_version);
 diff --git a/arch/x86/kvm/hyperv.c b/arch/x86/kvm/hyperv.c
-index 27695e830685a0a655b1619dec963c5324d95880..ff77359f648f27ff174877e819db565562095bdc 100644
+index 27695e830685a..ff77359f648f2 100644
 --- a/arch/x86/kvm/hyperv.c
 +++ b/arch/x86/kvm/hyperv.c
 @@ -2059,7 +2059,8 @@ static u64 kvm_hv_flush_tlb(struct kvm_vcpu *vcpu, struct kvm_hv_hcall *hc)
@@ -54,7 +54,7 @@ index 27695e830685a0a655b1619dec963c5324d95880..ff77359f648f27ff174877e819db5655
  		if (unlikely(hc->ingpa == INVALID_GPA))
  			return HV_STATUS_INVALID_HYPERCALL_INPUT;
 diff --git a/arch/x86/kvm/mmu.h b/arch/x86/kvm/mmu.h
-index 5a722243bc15e7fa3c3afec8288a592ccd340477..e7932e90914f93e0b4ae3e21d7607aa78f31843b 100644
+index 5a722243bc15e..e7932e90914f9 100644
 --- a/arch/x86/kvm/mmu.h
 +++ b/arch/x86/kvm/mmu.h
 @@ -302,10 +302,6 @@ static inline void kvm_update_page_stats(struct kvm *kvm, int level, int count)
@@ -81,7 +81,7 @@ index 5a722243bc15e7fa3c3afec8288a592ccd340477..e7932e90914f93e0b4ae3e21d7607aa7
  
  static inline bool kvm_has_mirrored_tdp(const struct kvm *kvm)
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index 48fbd1458f15538e1759d527c77a25770738febc..6e07b789fbcf7a0929d463b01e7ba6372e3d87d5 100644
+index 48fbd1458f155..6e07b789fbcf7 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -2008,8 +2008,23 @@ static bool svm_get_nested_state_pages(struct kvm_vcpu *vcpu)
@@ -109,10 +109,10 @@ index 48fbd1458f15538e1759d527c77a25770738febc..6e07b789fbcf7a0929d463b01e7ba637
  	.check_events = svm_check_nested_events,
  	.triple_fault = nested_svm_triple_fault,
 diff --git a/arch/x86/kvm/vmx/nested.c b/arch/x86/kvm/vmx/nested.c
-index a2fc1de5e9c19d8997574778d42878fe339921f2..e73418b4706438a9fc8382f350ebb1fb85f2dda3 100644
+index c5d37ab6ee368..14e65fe562c9c 100644
 --- a/arch/x86/kvm/vmx/nested.c
 +++ b/arch/x86/kvm/vmx/nested.c
-@@ -7468,8 +7468,20 @@ __init int nested_vmx_hardware_setup(int (*exit_handlers[])(struct kvm_vcpu *))
+@@ -7469,8 +7469,20 @@ __init int nested_vmx_hardware_setup(int (*exit_handlers[])(struct kvm_vcpu *))
  	return 0;
  }
  
@@ -134,7 +134,7 @@ index a2fc1de5e9c19d8997574778d42878fe339921f2..e73418b4706438a9fc8382f350ebb1fb
  	.check_events = vmx_check_nested_events,
  	.has_events = vmx_has_nested_events,
 diff --git a/arch/x86/kvm/x86.c b/arch/x86/kvm/x86.c
-index 231852e1d922b2694b881493a4932c009879345d..0b103e0b92c7bcc87b649c8f7f8f45ebe9abf427 100644
+index 9eab037744d09..ca7e57c49a19f 100644
 --- a/arch/x86/kvm/x86.c
 +++ b/arch/x86/kvm/x86.c
 @@ -7461,22 +7461,6 @@ void kvm_get_segment(struct kvm_vcpu *vcpu,
@@ -160,3 +160,6 @@ index 231852e1d922b2694b881493a4932c009879345d..0b103e0b92c7bcc87b649c8f7f8f45eb
  gpa_t kvm_mmu_gva_to_gpa_read(struct kvm_vcpu *vcpu, gva_t gva,
  			      struct x86_exception *exception)
  {
+-- 
+2.47.3
+

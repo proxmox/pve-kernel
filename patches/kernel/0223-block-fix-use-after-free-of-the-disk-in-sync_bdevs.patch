@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Bacik <josef@toxicpanda.com>
+Date: Wed, 28 Oct 2026 10:41:07 -0600
+Subject: [PATCH] block: fix use-after-free of the disk in sync_bdevs()
+
+[ Upstream commit cebb1c2331c2af1b7f1c822ac672a7f77b54bd90 ]
+
+sync_bdevs() holds a reference to the bdev inode while it takes
+bd_disk->open_mutex. For a partition the inode doesn't keep the gendisk
+alive, the device reference does: part_release() drops the disk as soon
+as the last reference to the partition device is gone. A sync(2) racing
+with the last close of a partition of an already deleted disk locks a
+freed open_mutex.
+
+Take a device reference before touching the disk, like
+blkdev_get_no_open() does, and skip the bdev if it's on its way out.
+
+Fixes: a8698707a183 ("block: move bd_mutex to struct gendisk")
+Signed-off-by: Josef Bacik <josef@toxicpanda.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Link: https://patch.msgid.link/20261028164415.1262013-5-axboe@kernel.dk
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 43474821cc51b41e19dd6ecf86c656746792ddb1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ block/bdev.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/block/bdev.c b/block/bdev.c
+index 73358247f5c6e..56e1d5cbdc90e 100644
+--- a/block/bdev.c
++++ b/block/bdev.c
+@@ -1314,6 +1314,15 @@ void sync_bdevs(bool wait)
+ 		old_inode = inode;
+ 		bdev = I_BDEV(inode);
+ 
++		/*
++		 * The inode does not keep the gendisk of a partition alive, the
++		 * device does.
++		 */
++		if (!kobject_get_unless_zero(&bdev->bd_device.kobj)) {
++			spin_lock(&blockdev_superblock->s_inode_list_lock);
++			continue;
++		}
++
+ 		mutex_lock(&bdev->bd_disk->open_mutex);
+ 		if (!atomic_read(&bdev->bd_openers)) {
+ 			; /* skip */
+@@ -1329,6 +1338,7 @@ void sync_bdevs(bool wait)
+ 			filemap_fdatawrite(inode->i_mapping);
+ 		}
+ 		mutex_unlock(&bdev->bd_disk->open_mutex);
++		put_device(&bdev->bd_device);
+ 
+ 		spin_lock(&blockdev_superblock->s_inode_list_lock);
+ 	}
+-- 
+2.47.3
+

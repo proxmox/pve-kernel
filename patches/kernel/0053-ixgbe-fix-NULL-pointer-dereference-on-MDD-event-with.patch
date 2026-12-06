@@ -34,7 +34,7 @@ Link: https://lore.kernel.org/all/20261004193704.2895700-2-t.lamprecht@proxmox.c
  1 file changed, 11 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/net/ethernet/intel/ixgbe/ixgbe_sriov.c b/drivers/net/ethernet/intel/ixgbe/ixgbe_sriov.c
-index 431d77da15a5f5680a90fa40299c22c5a31aa0c1..7edb84986a312bef101cbab51e6f5f5847ea77ce 100644
+index 431d77da15a5f..7edb84986a312 100644
 --- a/drivers/net/ethernet/intel/ixgbe/ixgbe_sriov.c
 +++ b/drivers/net/ethernet/intel/ixgbe/ixgbe_sriov.c
 @@ -1444,6 +1444,7 @@ bool ixgbe_check_mdd_event(struct ixgbe_adapter *adapter)
@@ -67,3 +67,6 @@ index 431d77da15a5f5680a90fa40299c22c5a31aa0c1..7edb84986a312bef101cbab51e6f5f58
  		}
  
  		ret = true;
+-- 
+2.47.3
+

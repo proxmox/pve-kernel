@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daejun Park <daejun7.park@samsung.com>
+Date: Mon, 9 Nov 2026 17:26:56 +0900
+Subject: [PATCH] xfs: break layouts before swapping extents
+
+commit 0d8026c7ac0c79a8ebe2942a3c3114c06aced734 upstream.
+
+XFS_IOC_SWAPEXT does not break pNFS layouts. A client can keep writing
+to blocks that the swap moved to the temporary file. xfs_fsr frees
+those blocks when it closes that file. The writes then land in whatever
+reuses them.
+
+Lock with xfs_ilock2_io_mmap(), as the exchange-range ioctls do.
+
+Fixes: 781355c6e5ae ("xfs: recall pNFS layouts on conflicting access")
+Cc: stable@vger.kernel.org
+Signed-off-by: Daejun Park <daejun7.park@samsung.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Carlos Maiolino <cem@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 4213ec46e49b05962eba9e49bce44c4e4971516b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/xfs/xfs_bmap_util.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/fs/xfs/xfs_bmap_util.c b/fs/xfs/xfs_bmap_util.c
+index c44dbdaa1017a..0f4e3a6b494c4 100644
+--- a/fs/xfs/xfs_bmap_util.c
++++ b/fs/xfs/xfs_bmap_util.c
+@@ -1525,9 +1525,9 @@ xfs_swap_extents(
+ 	 * page cache safely. Once we have done this we can take the ilocks and
+ 	 * do the rest of the checks.
+ 	 */
+-	lock_two_nondirectories(VFS_I(ip), VFS_I(tip));
+-	filemap_invalidate_lock_two(VFS_I(ip)->i_mapping,
+-				    VFS_I(tip)->i_mapping);
++	error = xfs_ilock2_io_mmap(ip, tip);
++	if (error)
++		return error;
+ 
+ 	/* Verify that both files have the same format */
+ 	if ((VFS_I(ip)->i_mode & S_IFMT) != (VFS_I(tip)->i_mode & S_IFMT)) {
+@@ -1733,9 +1733,7 @@ xfs_swap_extents(
+ 	xfs_iunlock(ip, XFS_ILOCK_EXCL);
+ 	xfs_iunlock(tip, XFS_ILOCK_EXCL);
+ out_unlock:
+-	filemap_invalidate_unlock_two(VFS_I(ip)->i_mapping,
+-				      VFS_I(tip)->i_mapping);
+-	unlock_two_nondirectories(VFS_I(ip), VFS_I(tip));
++	xfs_iunlock2_io_mmap(ip, tip);
+ 	return error;
+ 
+ out_trans_cancel:
+-- 
+2.47.3
+

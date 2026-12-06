@@ -18,7 +18,7 @@ Link: https://lore.kernel.org/20260309-tcp_rfc7323_retract_wnd_rfc-v3-5-4c7f96b1
 
 diff --git a/tools/testing/selftests/net/packetdrill/tcp_rcv_wnd_shrink_allowed.pkt b/tools/testing/selftests/net/packetdrill/tcp_rcv_wnd_shrink_allowed.pkt
 new file mode 100644
-index 0000000000000000000000000000000000000000..6af0e0eb183a0d2fa474c304d969ce6ddeb2a1e1
+index 0000000000000..6af0e0eb183a0
 --- /dev/null
 +++ b/tools/testing/selftests/net/packetdrill/tcp_rcv_wnd_shrink_allowed.pkt
 @@ -0,0 +1,40 @@
@@ -62,3 +62,6 @@ index 0000000000000000000000000000000000000000..6af0e0eb183a0d2fa474c304d969ce6d
 +
 +// Check LINUX_MIB_BEYOND_WINDOW has been incremented once
 +  +0 `nstat | grep TcpExtBeyondWindow | grep -q " 1 "`
+-- 
+2.47.3
+

@@ -26,7 +26,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index 39a75368742cec5441b0740df996208eabf2bdd7..48fbd1458f15538e1759d527c77a25770738febc 100644
+index 39a75368742ce..48fbd1458f155 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -807,8 +807,16 @@ static void nested_vmcb02_prepare_control(struct vcpu_svm *svm)
@@ -48,3 +48,6 @@ index 39a75368742cec5441b0740df996208eabf2bdd7..48fbd1458f15538e1759d527c77a2577
  	vmcb02->control.iopm_base_pa = vmcb01->control.iopm_base_pa;
  	vmcb02->control.msrpm_base_pa = vmcb01->control.msrpm_base_pa;
  	vmcb_mark_dirty(vmcb02, VMCB_PERM_MAP);
+-- 
+2.47.3
+

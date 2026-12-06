@@ -55,7 +55,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 34 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/net/team/team_core.c b/drivers/net/team/team_core.c
-index 1fa455f172f9f189a1cd16d627444b0a5026c8d0..2ee8564abcc7d67200c046f42b5559d1b889d9f3 100644
+index 1fa455f172f9f..2ee8564abcc7d 100644
 --- a/drivers/net/team/team_core.c
 +++ b/drivers/net/team/team_core.c
 @@ -534,21 +534,23 @@ static void team_adjust_ops(struct team *team)
@@ -148,3 +148,6 @@ index 1fa455f172f9f189a1cd16d627444b0a5026c8d0..2ee8564abcc7d67200c046f42b5559d1
  	if (tx_success) {
  		struct team_pcpu_stats *pcpu_stats;
  
+-- 
+2.47.3
+

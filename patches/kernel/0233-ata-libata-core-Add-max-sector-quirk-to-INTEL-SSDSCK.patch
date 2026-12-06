@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Justinien Bouron <jbouron@amazon.com>
+Date: Mon, 16 Nov 2026 12:54:30 -0800
+Subject: [PATCH] ata: libata-core: Add max sector quirk to INTEL SSDSCKKB240G8
+
+INTEL SSDSCKKB240G8 with firmware version XC311102 runs into FPDMA
+timeout errors when queue/max_sectors_kb is set to
+BLK_DEF_MAX_SECTORS_CAP = 4096KiB / 8192 sectors. Similar to model
+SSDSC2KG480G8, the issue disappears when setting this max size to 8191
+sectors, thus apply the same quirk.
+
+Firmware version X5A1ME59 for SSDSCKKB240G8 is un-affected by this bug
+thus keep the quirk specific to firmware XC311102.
+
+Fixes: 9b8b84879d4a ("block: Increase BLK_DEF_MAX_SECTORS_CAP")
+Signed-off-by: Justinien Bouron <jbouron@amazon.com>
+Reviewed-by: Gunnar Kudrjavets <gunnarku@amazon.com>
+Cc: stable@vger.kernel.org
+Reviewed-by: Damien Le Moal <dlemoal@kernel.org>
+Link: https://lore.kernel.org/r/20261116205430.44305-1-jbouron@amazon.com
+Signed-off-by: Niklas Cassel <cassel@kernel.org>
+(cherry picked from commit a12cc63129380a5364e787d92b30a3257f66c250)
+[TL: context adapted, our quirk table lacks the reordering from
+ 4153718a215e; the entry still comes before the INTEL*SSD* wildcard, as
+ in mainline]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/ata/libata-core.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/ata/libata-core.c b/drivers/ata/libata-core.c
+index 45c757c3cfcd6..2039029a4fb07 100644
+--- a/drivers/ata/libata-core.c
++++ b/drivers/ata/libata-core.c
+@@ -4122,6 +4122,7 @@ static const struct ata_dev_quirk_value __ata_dev_max_sec_quirks[] = {
+ 	{ "LITEON EP1-*",		NULL,		1024 },
+ 	{ "DELLBOSS VD",		"MV.R00-0",	8191 },
+ 	{ "INTEL SSDSC2KG480G8",	"XCV10120",	8191 },
++	{ "INTEL SSDSCKKB240G8",	"XC311102",	8191 },
+ 	{ },
+ };
+ 
+@@ -4389,6 +4390,8 @@ static const struct ata_dev_quirks_entry __ata_dev_quirks[] = {
+ 	{ "Crucial*",			NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
+ 	{ "INTEL SSDSC2KG480G8", "XCV10120",	ATA_QUIRK_ZERO_AFTER_TRIM |
+ 						ATA_QUIRK_MAX_SEC },
++	{ "INTEL SSDSCKKB240G8", "XC311102",	ATA_QUIRK_ZERO_AFTER_TRIM |
++						ATA_QUIRK_MAX_SEC },
+ 	{ "INTEL*SSD*",			NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
+ 	{ "SSD*INTEL*",			NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
+ 	{ "Samsung*SSD*",		NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
+-- 
+2.47.3
+

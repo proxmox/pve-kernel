@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiayuan Chen <jiayuan.chen@linux.dev>
+Date: Mon, 23 Nov 2026 20:24:31 +0800
+Subject: [PATCH] tcp: fix negative sk_forward_alloc after MSG_ZEROCOPY append
+
+Our local syzbot reported the following warning:
+
+  WARNING: ./include/linux/ucopysize.h:57 at tcp_sendmsg_locked+0x1e13/0x1f20
+  Modules linked in:
+  CPU: 3 UID: 0 PID: 377 Comm: syz.2.2248 Not tainted 7.4.0-rc2+ #398 PREEMPT
+  RIP: 0010:tcp_sendmsg_locked+0x1e13/0x1f20
+  Call Trace:
+   <TASK>
+   tcp_sendmsg+0x2c/0x50
+   inet_sendmsg+0x62/0xb0
+   __sys_sendto+0x2fe/0x350
+   __x64_sys_sendto+0x7f/0xb0
+   x64_sys_call+0x1375/0x27e0
+   do_syscall_64+0xe4/0x470
+   entry_SYSCALL_64_after_hwframe+0x76/0x7e
+   </TASK>
+
+The problem is here:
+
+  if (!skb_zcopy_pure(skb)) {
+          copy = tcp_wmem_schedule(sk, copy);
+          if (!copy)
+                  goto wait_for_space;
+  }
+
+When MSG_ZEROCOPY data is appended to a skb that already holds copied
+data, only the user length is scheduled, but the pinned pages are then
+charged by their truesize:
+
+ skb_zerocopy_iter_stream
+   __zerocopy_sg_from_iter
+    zerocopy_fill_skb_from_iter  //truesize += PAGE_ALIGN(copied + start)
+    sk_mem_charge(sk, truesize)  //sk_forward_alloc goes negative
+
+For example, sending 8 iovecs of 1 byte each schedules 8 bytes and
+charges 32768 with 4K pages.
+
+On a later sendmsg() without MSG_ZEROCOPY, if sk_wmem_schedule() fails
+(e.g. tcp_mem hard limit is reached), tcp_wmem_schedule() returns
+min(copy, sk->sk_forward_alloc), which is negative. The negative copy
+is passed to skb_copy_to_page_nocache() and triggers the warning, and
+sendmsg() fails with -EFAULT.
+
+A few options were considered:
+
+1) Schedule the truesize up front. It is not known before the pages
+   are pinned, it depends on the iovec layout.
+2) Do not append zerocopy data to a non pure skb. This splits a small
+   header and its zerocopy payload into two skbs.
+3) Schedule the missing part right after the pages are charged. They
+   are already in the skb at this point, so this can not fail.
+
+Go with 3).
+
+Fixes: 849b425cd091 ("tcp: fix possible freeze in tx path under memory pressure")
+Signed-off-by: Jiayuan Chen <jiayuan.chen@linux.dev>
+Reviewed-by: Eric Dumazet <edumazet@kernel.org>
+Link: https://patch.msgid.link/20261123122432.297135-1-jiayuan.chen@linux.dev
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit e50436deae925d1b95b01936e2499428c4782a6a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/tcp.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/net/ipv4/tcp.c b/net/ipv4/tcp.c
+index 95a926cf22bae..38b7935358df2 100644
+--- a/net/ipv4/tcp.c
++++ b/net/ipv4/tcp.c
+@@ -1349,6 +1349,8 @@ int tcp_sendmsg_locked(struct sock *sk, struct msghdr *msg, size_t size)
+ 
+ 			err = skb_zerocopy_iter_stream(sk, skb, msg, copy, uarg,
+ 						       binding);
++			if (!skb_zcopy_pure(skb))
++				sk_forced_mem_schedule(sk, 0);
+ 			if (err == -EMSGSIZE || err == -EEXIST) {
+ 				tcp_mark_push(tp, skb);
+ 				goto new_segment;
+-- 
+2.47.3
+

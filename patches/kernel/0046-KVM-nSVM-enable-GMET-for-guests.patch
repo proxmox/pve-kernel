@@ -17,7 +17,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index 3c29f04d3a9308bf2bbeea6c6d2afbf7fb3d9ef8..ae84f9d321f8f1d8833f44e4ad51ad5ae2ed15b1 100644
+index 3c29f04d3a930..ae84f9d321f8f 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -459,11 +459,14 @@ void __nested_copy_vmcb_control_to_cache(struct kvm_vcpu *vcpu,
@@ -45,10 +45,10 @@ index 3c29f04d3a9308bf2bbeea6c6d2afbf7fb3d9ef8..ae84f9d321f8f1d8833f44e4ad51ad5a
  		nested_svm_init_mmu_context(vcpu);
  	}
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 564a20f10b48adc698ec16829641f507123f0fa6..64f395e1fab4ab392b232ec37f4c1cf37826473f 100644
+index 273ab0fff45a9..467c33465d0ed 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
-@@ -5489,6 +5489,9 @@ static __init void svm_set_cpu_caps(void)
+@@ -5502,6 +5502,9 @@ static __init void svm_set_cpu_caps(void)
  		if (boot_cpu_has(X86_FEATURE_PFTHRESHOLD))
  			kvm_cpu_cap_set(X86_FEATURE_PFTHRESHOLD);
  
@@ -58,3 +58,6 @@ index 564a20f10b48adc698ec16829641f507123f0fa6..64f395e1fab4ab392b232ec37f4c1cf3
  		if (vgif)
  			kvm_cpu_cap_set(X86_FEATURE_VGIF);
  
+-- 
+2.47.3
+

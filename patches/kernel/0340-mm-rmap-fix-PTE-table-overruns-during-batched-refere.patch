@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Wed, 11 Nov 2026 23:00:01 +0100
+Subject: [PATCH] mm/rmap: fix PTE table overruns during batched reference
+ checks
+
+commit 2d9b9352ef885837f246225e9b814a05e9ed2a4a upstream.
+
+With a folded PMD, pmd_addr_end() simply returns the supplied end.
+folio_referenced_one() can therefore walk past the PTE table when
+checking references to a large folio.
+
+Folded PMDs are uncommon, but can occur even on arm64, for example
+with 64K pages and a 42-bit virtual address space.
+
+Use pte_table_clamped_end() to clamp the range to the PTE table and
+VMA boundaries.
+
+Fixes: 52e054f71840 ("mm: rmap: support batched checks of the references for large folios")
+Cc: stable@vger.kernel.org
+Reported-by: Chris Mason <mason@kernel.org>
+Reviewed-by: Baolin Wang <baolin.wang@linux.alibaba.com>
+Link: https://patch.msgid.link/20261111-pte_table_clamped_end-v1-3-2dbe339c487a@kernel.org
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 464ad31334112ce7b00abebe1b4d3b248e7b70d9)
+[TL: adjusted context for 7.0 folio_referenced_one()]
+[TL: resolved folio_referenced_one() context for Ubuntu-7.0.0-51.51]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ mm/rmap.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/mm/rmap.c b/mm/rmap.c
+index c848e732f0672..6b0e478e82a42 100644
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -980,7 +980,7 @@ static bool folio_referenced_one(struct folio *folio,
+ 			bool young = false;
+ 
+ 			if (pte_present(pteval) && folio_test_large(folio)) {
+-				unsigned long end_addr = pmd_addr_end(address, vma->vm_end);
++				unsigned long end_addr = pte_table_clamped_end(address, vma->vm_end);
+ 				unsigned int max_nr = (end_addr - address) >> PAGE_SHIFT;
+ 
+ 				nr = folio_pte_batch(folio, pvmw.pte,
+-- 
+2.47.3
+

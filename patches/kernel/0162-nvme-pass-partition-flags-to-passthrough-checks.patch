@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yao Sang <sangyao@kylinos.cn>
+Date: Tue, 13 Oct 2026 15:53:24 +0800
+Subject: [PATCH] nvme: pass partition flags to passthrough checks
+
+[ Upstream commit 6908a702955929b0876baac9fdc57070780a76f0 ]
+
+nvme_user_cmd() handles NVME_IOCTL_IO_CMD on namespace block devices,
+including partitions. It receives flags identifying a partition, but
+passes 0 to nvme_cmd_allowed(), bypassing the partition guard and
+allowing unprivileged passthrough commands to access sectors outside
+the partition.
+
+Pass flags to the permission check, rejecting unprivileged commands on
+partitions.
+
+Fixes: 313c08c72ee7 ("nvme: don't allow unprivileged passthrough on partitions")
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Yao Sang <sangyao@kylinos.cn>
+Reviewed-by: Kanchan Joshi <joshi.k@samsung.com>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 8ca6382184fce1401ff454b01702cfc6e7eadc65)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/host/ioctl.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/nvme/host/ioctl.c b/drivers/nvme/host/ioctl.c
+index ab47af2f153ae..b3b0f2f22cd2f 100644
+--- a/drivers/nvme/host/ioctl.c
++++ b/drivers/nvme/host/ioctl.c
+@@ -343,7 +343,7 @@ static int nvme_user_cmd(struct nvme_ctrl *ctrl, struct nvme_ns *ns,
+ 	c.common.cdw14 = cpu_to_le32(cmd.cdw14);
+ 	c.common.cdw15 = cpu_to_le32(cmd.cdw15);
+ 
+-	if (!nvme_cmd_allowed(ctrl, ns, &c, 0, open_for_write))
++	if (!nvme_cmd_allowed(ctrl, ns, &c, flags, open_for_write))
+ 		return -EACCES;
+ 
+ 	if (cmd.timeout_ms)
+-- 
+2.47.3
+

@@ -19,7 +19,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 15 insertions(+), 1 deletion(-)
 
 diff --git a/arch/x86/kvm/vmx/common.h b/arch/x86/kvm/vmx/common.h
-index f60645fb851a9a6f0bbd7a602137c452cb45029e..0f991c9b8c0301d10f5656fd509002f1ebe030ee 100644
+index f60645fb851a9..0f991c9b8c030 100644
 --- a/arch/x86/kvm/vmx/common.h
 +++ b/arch/x86/kvm/vmx/common.h
 @@ -101,9 +101,13 @@ static inline int __vmx_handle_ept_violation(struct kvm_vcpu *vcpu, gpa_t gpa,
@@ -38,7 +38,7 @@ index f60645fb851a9a6f0bbd7a602137c452cb45029e..0f991c9b8c0301d10f5656fd509002f1
  	if (vt_is_tdx_private_gpa(vcpu->kvm, gpa))
  		error_code |= PFERR_PRIVATE_ACCESS;
 diff --git a/arch/x86/kvm/vmx/vmx.c b/arch/x86/kvm/vmx/vmx.c
-index 0eedbe2a884cc548276187782d55e7b98b88f36b..716850bda189e817dd5e469f9aac0706f8d4169f 100644
+index 0eedbe2a884cc..716850bda189e 100644
 --- a/arch/x86/kvm/vmx/vmx.c
 +++ b/arch/x86/kvm/vmx/vmx.c
 @@ -2845,6 +2845,16 @@ static int setup_vmcs_config(struct vmcs_config *vmcs_conf,
@@ -58,3 +58,6 @@ index 0eedbe2a884cc548276187782d55e7b98b88f36b..716850bda189e817dd5e469f9aac0706
  	if (!cpu_has_sgx())
  		_cpu_based_2nd_exec_control &= ~SECONDARY_EXEC_ENCLS_EXITING;
  
+-- 
+2.47.3
+

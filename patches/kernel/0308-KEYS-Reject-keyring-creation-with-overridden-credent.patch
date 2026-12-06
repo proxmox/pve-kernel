@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jarkko Sakkinen <jarkko@kernel.org>
+Date: Fri, 27 Nov 2026 14:14:32 +0200
+Subject: [PATCH] KEYS: Reject keyring creation with overridden credentials
+
+Creating a thread, process, or session keyring in lookup_user_key()
+installs new task credentials via commit_creds(), which triggers a
+BUG_ON() when the task runs with overridden credentials.
+
+Reject KEY_LOOKUP_CREATE with -EPERM when credentials are overridden.
+
+Cc: stable@vger.kernel.org # v5.10+
+Fixes: 3b11a1decef0 ("CRED: Differentiate objective and effective subjective credentials on a task")
+Suggested-by: Jann Horn <jannh@google.com>
+Closes: https://lore.kernel.org/keyrings/CAG48ez0XjVSR=M--UBauTm8sJuc+ZbhKzaPa3a6wrSVHyoKevw@mail.gmail.com/
+Reviewed-by: Guicai Ma <maguicai@kylinos.cn>
+Tested-by: Guicai Ma <maguicai@kylinos.cn>
+Link: https://lore.kernel.org/r/20261127121433.2400766-2-jarkko@kernel.org
+Signed-off-by: Jarkko Sakkinen <jarkko@kernel.org>
+(cherry picked from commit fd7e96c6c90bb18c9b23f2bbfbbde4d89ac6d88a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ Documentation/security/keys/core.rst | 3 ++-
+ security/keys/process_keys.c         | 6 +++++-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/security/keys/core.rst b/Documentation/security/keys/core.rst
+index c81a3a9fe236d..9779ce71df479 100644
+--- a/Documentation/security/keys/core.rst
++++ b/Documentation/security/keys/core.rst
+@@ -168,7 +168,8 @@ The key service provides a number of features besides keys:
+      If a process attempts to access its session keyring when it doesn't have
+      one, the default user session keyring for its current UID is returned
+      without being installed into its credentials.  If creation is requested,
+-     an anonymous session keyring is installed.
++     an anonymous session keyring is installed, failing with -EPERM if
++     credentials are overridden.
+ 
+   *  Each user has two quotas against which the keys they own are tracked. One
+      limits the total number of keys and keyrings, the other limits the total
+diff --git a/security/keys/process_keys.c b/security/keys/process_keys.c
+index d0906f703fe0c..ad658bb08224f 100644
+--- a/security/keys/process_keys.c
++++ b/security/keys/process_keys.c
+@@ -577,7 +577,8 @@ bool lookup_user_key_possessed(const struct key *key,
+  * to a key or the best found key was a negative key; -EKEYREVOKED or
+  * -EKEYEXPIRED if the best found key was revoked or expired; -EACCES if the
+  * found key doesn't grant the requested permit or the LSM denied access to it;
+- * or -ENOMEM if a special keyring couldn't be created.
++ * -ENOMEM if a special keyring couldn't be created; or -EPERM if KEY_LOOKUP_CREATE
++ * is requested while credentials are overridden.
+  *
+  * In the case of a successful return, the possession attribute is set on the
+  * returned key reference.
+@@ -596,6 +597,9 @@ key_ref_t lookup_user_key(key_serial_t id, unsigned long lflags,
+ 	key_ref_t key_ref, skey_ref;
+ 	int ret;
+ 
++	if ((lflags & KEY_LOOKUP_CREATE) && current_cred() != current_real_cred())
++		return ERR_PTR(-EPERM);
++
+ try_again:
+ 	ctx.cred = get_current_cred();
+ 	key_ref = ERR_PTR(-ENOKEY);
+-- 
+2.47.3
+

@@ -24,7 +24,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  7 files changed, 25 insertions(+), 15 deletions(-)
 
 diff --git a/arch/x86/kvm/hyperv.c b/arch/x86/kvm/hyperv.c
-index 6e2dfb24aa929d680087c735fc5a604ed5ff5e91..27695e830685a0a655b1619dec963c5324d95880 100644
+index 6e2dfb24aa929..27695e830685a 100644
 --- a/arch/x86/kvm/hyperv.c
 +++ b/arch/x86/kvm/hyperv.c
 @@ -2060,7 +2060,7 @@ static u64 kvm_hv_flush_tlb(struct kvm_vcpu *vcpu, struct kvm_hv_hcall *hc)
@@ -37,7 +37,7 @@ index 6e2dfb24aa929d680087c735fc5a604ed5ff5e91..27695e830685a0a655b1619dec963c53
  			return HV_STATUS_INVALID_HYPERCALL_INPUT;
  	}
 diff --git a/arch/x86/kvm/mmu.h b/arch/x86/kvm/mmu.h
-index a882352f20e7e6fb39a72278d8371874f9dbde4f..5a722243bc15e7fa3c3afec8288a592ccd340477 100644
+index a882352f20e7e..5a722243bc15e 100644
 --- a/arch/x86/kvm/mmu.h
 +++ b/arch/x86/kvm/mmu.h
 @@ -37,6 +37,12 @@ extern bool __read_mostly enable_mmio_caching;
@@ -77,10 +77,10 @@ index a882352f20e7e6fb39a72278d8371874f9dbde4f..5a722243bc15e7fa3c3afec8288a592c
  
  static inline bool kvm_has_mirrored_tdp(const struct kvm *kvm)
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index be357948845dcd5cd4262941be6fbb4bab561922..216cc2fe456d643d00929d03074615a568b8add4 100644
+index d60471c876fbb..0d3be229cab64 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -4349,8 +4349,14 @@ static gpa_t nonpaging_gva_to_gpa(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
+@@ -4359,8 +4359,14 @@ static gpa_t nonpaging_gva_to_gpa(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
  {
  	if (exception)
  		exception->error_code = 0;
@@ -97,10 +97,10 @@ index be357948845dcd5cd4262941be6fbb4bab561922..216cc2fe456d643d00929d03074615a5
  
  static bool mmio_info_in_cache(struct kvm_vcpu *vcpu, u64 addr, bool direct)
 diff --git a/arch/x86/kvm/mmu/paging_tmpl.h b/arch/x86/kvm/mmu/paging_tmpl.h
-index 09528a61451b15f6446cc6bea0c11f207d3ff07d..0832d7432b528c7d6d3819257c66c81054ef9ec1 100644
+index f518b41c23ad9..23923a7723559 100644
 --- a/arch/x86/kvm/mmu/paging_tmpl.h
 +++ b/arch/x86/kvm/mmu/paging_tmpl.h
-@@ -378,7 +378,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
+@@ -385,7 +385,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
  
  		real_gpa = kvm_translate_gpa(vcpu, mmu, gfn_to_gpa(table_gfn),
  					     nested_access | PFERR_GUEST_PAGE_MASK,
@@ -109,7 +109,7 @@ index 09528a61451b15f6446cc6bea0c11f207d3ff07d..0832d7432b528c7d6d3819257c66c810
  
  		/*
  		 * FIXME: This can happen if emulation (for of an INS/OUTS
-@@ -448,7 +448,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
+@@ -455,7 +455,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
  
  	real_gpa = kvm_translate_gpa(vcpu, mmu, gfn_to_gpa(gfn),
  				     access | PFERR_GUEST_FINAL_MASK,
@@ -119,7 +119,7 @@ index 09528a61451b15f6446cc6bea0c11f207d3ff07d..0832d7432b528c7d6d3819257c66c810
  		return 0;
  
 diff --git a/arch/x86/kvm/mmu/spte.h b/arch/x86/kvm/mmu/spte.h
-index 121bfb2217e83d5c2926e2155cb9ded5ff5d3b00..8a4c09c5cdbfb3000670b92fe94047387f0ad3c2 100644
+index 121bfb2217e83..8a4c09c5cdbfb 100644
 --- a/arch/x86/kvm/mmu/spte.h
 +++ b/arch/x86/kvm/mmu/spte.h
 @@ -52,12 +52,6 @@ static_assert(SPTE_TDP_AD_ENABLED == 0);
@@ -136,7 +136,7 @@ index 121bfb2217e83d5c2926e2155cb9ded5ff5d3b00..8a4c09c5cdbfb3000670b92fe9404738
  #define SPTE_LEVEL_SHIFT(level)		__PT_LEVEL_SHIFT(level, SPTE_LEVEL_BITS)
  #define SPTE_INDEX(address, level)	__PT_INDEX(address, level, SPTE_LEVEL_BITS)
 diff --git a/arch/x86/kvm/regs.c b/arch/x86/kvm/regs.c
-index d19a9e7e41f375a784eac517d99d300fcf7efa7e..d355d1e6121e6ce5252e4605631e2546c48ba8cd 100644
+index d19a9e7e41f37..d355d1e6121e6 100644
 --- a/arch/x86/kvm/regs.c
 +++ b/arch/x86/kvm/regs.c
 @@ -123,7 +123,7 @@ int load_pdptrs(struct kvm_vcpu *vcpu, unsigned long cr3)
@@ -149,7 +149,7 @@ index d19a9e7e41f375a784eac517d99d300fcf7efa7e..d355d1e6121e6ce5252e4605631e2546
  		return 0;
  
 diff --git a/arch/x86/kvm/x86.c b/arch/x86/kvm/x86.c
-index 0dc6eea248a87b70f8bbbdca0c5f0f721ed9e638..231852e1d922b2694b881493a4932c009879345d 100644
+index 31494a04d8c8c..9eab037744d09 100644
 --- a/arch/x86/kvm/x86.c
 +++ b/arch/x86/kvm/x86.c
 @@ -7462,7 +7462,8 @@ void kvm_get_segment(struct kvm_vcpu *vcpu,
@@ -162,3 +162,6 @@ index 0dc6eea248a87b70f8bbbdca0c5f0f721ed9e638..231852e1d922b2694b881493a4932c00
  {
  	struct kvm_mmu *mmu = vcpu->arch.mmu;
  	gpa_t t_gpa;
+-- 
+2.47.3
+

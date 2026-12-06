@@ -13,7 +13,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/virt/kvm/kvm_main.c b/virt/kvm/kvm_main.c
-index ecde86ba720cfd4480a90158dba24c2d39b26cd3..66a9f11f5d8fa5beb5f6e1bdcdaced2206f62c56 100644
+index ecde86ba720cf..66a9f11f5d8fa 100644
 --- a/virt/kvm/kvm_main.c
 +++ b/virt/kvm/kvm_main.c
 @@ -82,7 +82,7 @@ module_param(halt_poll_ns, uint, 0644);
@@ -25,3 +25,6 @@ index ecde86ba720cfd4480a90158dba24c2d39b26cd3..66a9f11f5d8fa5beb5f6e1bdcdaced22
  module_param(halt_poll_ns_grow, uint, 0644);
  EXPORT_SYMBOL_FOR_KVM_INTERNAL(halt_poll_ns_grow);
  
+-- 
+2.47.3
+

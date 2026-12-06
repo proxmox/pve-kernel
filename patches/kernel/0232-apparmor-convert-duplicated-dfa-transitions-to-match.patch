@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Maxime=20B=C3=A9lair?= <maxime.belair@canonical.com>
+Date: Tue, 1 Sep 2026 16:07:15 +0200
+Subject: [PATCH] apparmor: convert duplicated dfa transitions to match_char()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+[ Upstream commit e667fc72f7f4a54674962c324048ca2cc58bc703 ]
+
+For historical reasons several matchers duplicate the dfa character
+transition instead of using match_char().
+
+This is because aa_dfa_match_until() and aa_dfa_matchn_until() were
+written on a branch that did not yet have match_char(), and copied code
+from aa_dfa_match(). leftmatch_fb() used the same pattern.
+
+When match_char() added support for diff-encoded states, the change was
+never ported to these copies.
+
+match_char() resolves a diff encoded state by using def[state] and
+retrying the same character, until it reaches a state with a valid
+transition. The copies instead do a simple `state = def[state];` after
+the character is consumed, so on a diff encoded state one byte is dropped
+and the walk continues from the diff parent in the wrong state.
+
+This makes an unnamed px/Px/cx/Cx transition resolve to no profile, and
+exec fails with
+
+  apparmor="DENIED" operation="exec" info="profile transition not found"
+
+Convert the three copies to match_char(). For a dfa with no diff
+encoded state this is a no-op.
+
+This bug is latent until the kernel advertises policy/diff-encode.
+
+Closes: https://gitlab.com/apparmor/apparmor/-/work_items/663
+Fixes: 21f606610502 ("apparmor: improve overlapping domain attachment resolution")
+Fixes: 031dcc8f4e84f ("apparmor: dfa add support for state differential encoding")
+Signed-off-by: Maxime Bélair <maxime.belair@canonical.com>
+Signed-off-by: John Johansen <john.johansen@canonical.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 8280cbde58ecb4eeebe5807691725da071556cb5)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/apparmor/match.c | 52 ++++++++++++++-------------------------
+ 1 file changed, 19 insertions(+), 33 deletions(-)
+
+diff --git a/security/apparmor/match.c b/security/apparmor/match.c
+index f731313c2931e..6d59c60ca30b6 100644
+--- a/security/apparmor/match.c
++++ b/security/apparmor/match.c
+@@ -610,7 +610,7 @@ aa_state_t aa_dfa_match_until(struct aa_dfa *dfa, aa_state_t start,
+ 	u32 *next = NEXT_TABLE(dfa);
+ 	u32 *check = CHECK_TABLE(dfa);
+ 	u32 *accept = ACCEPT_TABLE(dfa);
+-	aa_state_t state = start, pos;
++	aa_state_t state = start;
+ 
+ 	if (state == DFA_NOMATCH)
+ 		return DFA_NOMATCH;
+@@ -621,22 +621,18 @@ aa_state_t aa_dfa_match_until(struct aa_dfa *dfa, aa_state_t start,
+ 		u8 *equiv = EQUIV_TABLE(dfa);
+ 		/* default is direct to next state */
+ 		while (*str) {
+-			pos = base_idx(base[state]) + equiv[(u8) *str++];
+-			if (check[pos] == state)
+-				state = next[pos];
+-			else
+-				state = def[state];
++			u8 c = equiv[(u8) *str++];
++
++			match_char(state, def, base, next, check, c);
+ 			if (accept[state])
+ 				break;
+ 		}
+ 	} else {
+ 		/* default is direct to next state */
+ 		while (*str) {
+-			pos = base_idx(base[state]) + (u8) *str++;
+-			if (check[pos] == state)
+-				state = next[pos];
+-			else
+-				state = def[state];
++			u8 c = (u8) *str++;
++
++			match_char(state, def, base, next, check, c);
+ 			if (accept[state])
+ 				break;
+ 		}
+@@ -671,7 +667,7 @@ aa_state_t aa_dfa_matchn_until(struct aa_dfa *dfa, aa_state_t start,
+ 	u32 *next = NEXT_TABLE(dfa);
+ 	u32 *check = CHECK_TABLE(dfa);
+ 	u32 *accept = ACCEPT_TABLE(dfa);
+-	aa_state_t state = start, pos;
++	aa_state_t state = start;
+ 
+ 	*retpos = NULL;
+ 	if (state == DFA_NOMATCH)
+@@ -683,22 +679,18 @@ aa_state_t aa_dfa_matchn_until(struct aa_dfa *dfa, aa_state_t start,
+ 		u8 *equiv = EQUIV_TABLE(dfa);
+ 		/* default is direct to next state */
+ 		for (; n; n--) {
+-			pos = base_idx(base[state]) + equiv[(u8) *str++];
+-			if (check[pos] == state)
+-				state = next[pos];
+-			else
+-				state = def[state];
++			u8 c = equiv[(u8) *str++];
++
++			match_char(state, def, base, next, check, c);
+ 			if (accept[state])
+ 				break;
+ 		}
+ 	} else {
+ 		/* default is direct to next state */
+ 		for (; n; n--) {
+-			pos = base_idx(base[state]) + (u8) *str++;
+-			if (check[pos] == state)
+-				state = next[pos];
+-			else
+-				state = def[state];
++			u8 c = (u8) *str++;
++
++			match_char(state, def, base, next, check, c);
+ 			if (accept[state])
+ 				break;
+ 		}
+@@ -747,7 +739,7 @@ static aa_state_t leftmatch_fb(struct aa_dfa *dfa, aa_state_t start,
+ 	u32 *base = BASE_TABLE(dfa);
+ 	u32 *next = NEXT_TABLE(dfa);
+ 	u32 *check = CHECK_TABLE(dfa);
+-	aa_state_t state = start, pos;
++	aa_state_t state = start;
+ 
+ 	AA_BUG(!dfa);
+ 	AA_BUG(!str);
+@@ -765,13 +757,10 @@ static aa_state_t leftmatch_fb(struct aa_dfa *dfa, aa_state_t start,
+ 		/* default is direct to next state */
+ 		while (*str) {
+ 			unsigned int adjust;
++			u8 c = equiv[(u8) *str++];
+ 
+ 			wb->history[wb->pos] = state;
+-			pos = base_idx(base[state]) + equiv[(u8) *str++];
+-			if (check[pos] == state)
+-				state = next[pos];
+-			else
+-				state = def[state];
++			match_char(state, def, base, next, check, c);
+ 			if (is_loop(wb, state, &adjust)) {
+ 				state = aa_dfa_match(dfa, state, str);
+ 				*count -= adjust;
+@@ -784,13 +773,10 @@ static aa_state_t leftmatch_fb(struct aa_dfa *dfa, aa_state_t start,
+ 		/* default is direct to next state */
+ 		while (*str) {
+ 			unsigned int adjust;
++			u8 c = (u8) *str++;
+ 
+ 			wb->history[wb->pos] = state;
+-			pos = base_idx(base[state]) + (u8) *str++;
+-			if (check[pos] == state)
+-				state = next[pos];
+-			else
+-				state = def[state];
++			match_char(state, def, base, next, check, c);
+ 			if (is_loop(wb, state, &adjust)) {
+ 				state = aa_dfa_match(dfa, state, str);
+ 				*count -= adjust;
+-- 
+2.47.3
+

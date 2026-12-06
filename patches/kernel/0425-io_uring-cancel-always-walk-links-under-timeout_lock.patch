@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Sat, 5 Dec 2026 23:12:57 +0000
+Subject: [PATCH] io_uring/cancel: always walk links under timeout_lock
+
+Commit a6b53de207d3472f209e71fd4990be3dd3133d1f upstream.
+
+The exit of a single thread that races with the close of its
+IORING_SETUP_DEFER_TASKRUN ring can cause a use-after-free of a linked
+timeout, if io-wq is the first to issue the request that the timeout is
+linked to.
+
+When io-wq calls io_match_task_safe(), ->timeout_lock alone protects the
+walk of the link chain against the removal of a linked timeout. The
+function takes the lock only if the head has REQ_F_LINK_TIMEOUT. But the
+first issue sets that flag. If that happens in an io-wq worker,
+cancellation can find the request as the current work of the worker
+before the flag is set:
+
+    io_match_task_safe()          io-wq worker, timer, task_work
+    ====================          ==============================
+    REQ_F_LINK_TIMEOUT is clear
+    io_match_linked()
+      req = head->link
+                                  __io_issue_sqe()
+                                    __io_prep_linked_timeout()
+                                    io_queue_linked_timeout()
+                                  io_link_timeout_fn()
+                                  io_req_task_link_timeout()
+                                  __io_req_caches_free()
+      req = req->link
+
+The fix used here is to take ->timeout_lock for every walk, whatever the
+flags of the head say.
+
+Signed-off-by: Chris Mason <mason@kernel.org>
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit dd8e83ff845b4990218efdaa192a7557d1c7618f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ io_uring/cancel.c | 18 ++++++++----------
+ 1 file changed, 8 insertions(+), 10 deletions(-)
+
+diff --git a/io_uring/cancel.c b/io_uring/cancel.c
+index de314e493b260..db44198e2c235 100644
+--- a/io_uring/cancel.c
++++ b/io_uring/cancel.c
+@@ -431,6 +431,7 @@ static bool io_match_linked(struct io_kiocb *head)
+ bool io_match_task_safe(struct io_kiocb *head, struct io_uring_task *tctx,
+ 			bool cancel_all)
+ {
++	struct io_ring_ctx *ctx = head->ctx;
+ 	bool matched;
+ 
+ 	if (tctx && head->tctx != tctx)
+@@ -438,16 +439,13 @@ bool io_match_task_safe(struct io_kiocb *head, struct io_uring_task *tctx,
+ 	if (cancel_all)
+ 		return true;
+ 
+-	if (head->flags & REQ_F_LINK_TIMEOUT) {
+-		struct io_ring_ctx *ctx = head->ctx;
+-
+-		/* protect against races with linked timeouts */
+-		raw_spin_lock_irq(&ctx->timeout_lock);
+-		matched = io_match_linked(head);
+-		raw_spin_unlock_irq(&ctx->timeout_lock);
+-	} else {
+-		matched = io_match_linked(head);
+-	}
++	/*
++	 * Protect against races with linked timeouts. REQ_F_LINK_TIMEOUT can't
++	 * tell if there is one: an io-wq worker may set it during the walk.
++	 */
++	raw_spin_lock_irq(&ctx->timeout_lock);
++	matched = io_match_linked(head);
++	raw_spin_unlock_irq(&ctx->timeout_lock);
+ 	return matched;
+ }
+ 
+-- 
+2.47.3
+

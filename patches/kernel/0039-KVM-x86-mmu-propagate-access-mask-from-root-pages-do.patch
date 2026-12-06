@@ -28,10 +28,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  4 files changed, 15 insertions(+), 12 deletions(-)
 
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index 738e556d7410a7e13d651f364f33d9d65c881f87..92486e7add43d38b4ecfdd56b9c66c4c7f194662 100644
+index e1b7007913239..dc3a21446e5af 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -3447,12 +3447,13 @@ static int direct_map(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
+@@ -3457,12 +3457,13 @@ static int direct_map(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
  {
  	struct kvm_shadow_walk_iterator it;
  	struct kvm_mmu_page *sp;
@@ -47,7 +47,7 @@ index 738e556d7410a7e13d651f364f33d9d65c881f87..92486e7add43d38b4ecfdd56b9c66c4c
  	for_each_shadow_entry(vcpu, fault->addr, it) {
  		/*
  		 * We cannot overwrite existing page tables with an NX
-@@ -3465,7 +3466,7 @@ static int direct_map(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
+@@ -3475,7 +3476,7 @@ static int direct_map(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
  		if (it.level == fault->goal_level)
  			break;
  
@@ -56,7 +56,7 @@ index 738e556d7410a7e13d651f364f33d9d65c881f87..92486e7add43d38b4ecfdd56b9c66c4c
  		if (sp == ERR_PTR(-EEXIST))
  			continue;
  
-@@ -3478,7 +3479,7 @@ static int direct_map(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
+@@ -3488,7 +3489,7 @@ static int direct_map(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
  	if (WARN_ON_ONCE(it.level != fault->goal_level))
  		return -EFAULT;
  
@@ -66,7 +66,7 @@ index 738e556d7410a7e13d651f364f33d9d65c881f87..92486e7add43d38b4ecfdd56b9c66c4c
  	if (ret == RET_PF_SPURIOUS)
  		return ret;
 diff --git a/arch/x86/kvm/mmu/mmutrace.h b/arch/x86/kvm/mmu/mmutrace.h
-index 3429c1413f423b8ad709eaaa858a0fff7b37220e..fa01719baf8d4f046e90dc0676109145628afe15 100644
+index 3429c1413f423..fa01719baf8d4 100644
 --- a/arch/x86/kvm/mmu/mmutrace.h
 +++ b/arch/x86/kvm/mmu/mmutrace.h
 @@ -373,23 +373,25 @@ TRACE_EVENT(
@@ -100,10 +100,10 @@ index 3429c1413f423b8ad709eaaa858a0fff7b37220e..fa01719baf8d4f046e90dc0676109145
  );
  
 diff --git a/arch/x86/kvm/mmu/paging_tmpl.h b/arch/x86/kvm/mmu/paging_tmpl.h
-index 9202b4110eb4961c007f4ed983fb51eb735fd17e..0b5fcffae6068163bfe79efc33e725d3ab6219a5 100644
+index 24e1adfc2c21e..2a73eb974622d 100644
 --- a/arch/x86/kvm/mmu/paging_tmpl.h
 +++ b/arch/x86/kvm/mmu/paging_tmpl.h
-@@ -751,7 +751,7 @@ static int FNAME(fetch)(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault,
+@@ -760,7 +760,7 @@ static int FNAME(fetch)(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault,
  	 */
  	kvm_mmu_hugepage_adjust(vcpu, fault);
  
@@ -113,7 +113,7 @@ index 9202b4110eb4961c007f4ed983fb51eb735fd17e..0b5fcffae6068163bfe79efc33e725d3
  	for (; shadow_walk_okay(&it); shadow_walk_next(&it)) {
  		/*
 diff --git a/arch/x86/kvm/mmu/tdp_mmu.c b/arch/x86/kvm/mmu/tdp_mmu.c
-index c87be010bf8a3b82a198181474b5383e268546c1..b70d043d7a5b89b5d1aad00dfb07150729c9974c 100644
+index c87be010bf8a3..b70d043d7a5b8 100644
 --- a/arch/x86/kvm/mmu/tdp_mmu.c
 +++ b/arch/x86/kvm/mmu/tdp_mmu.c
 @@ -1185,9 +1185,9 @@ static int tdp_mmu_map_handle_target_level(struct kvm_vcpu *vcpu,
@@ -137,3 +137,6 @@ index c87be010bf8a3b82a198181474b5383e268546c1..b70d043d7a5b89b5d1aad00dfb071507
  
  	rcu_read_lock();
  
+-- 
+2.47.3
+

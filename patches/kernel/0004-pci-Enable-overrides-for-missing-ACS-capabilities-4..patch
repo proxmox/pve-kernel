@@ -55,10 +55,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 111 insertions(+)
 
 diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
-index 8cc9ccf831def1b83e92e3be752231418e23d22d..d8fbe705955a8919491064c9c7f3699116ebc158 100644
+index 5f65ca437fe0e..b8b1f0e944557 100644
 --- a/Documentation/admin-guide/kernel-parameters.txt
 +++ b/Documentation/admin-guide/kernel-parameters.txt
-@@ -5083,6 +5083,15 @@ Kernel parameters
+@@ -5093,6 +5093,15 @@ Kernel parameters
  				Also, it enforces the PCI Local Bus spec
  				rule that those bits should be 0 in system reset
  				events (useful for kexec/kdump cases).
@@ -75,10 +75,10 @@ index 8cc9ccf831def1b83e92e3be752231418e23d22d..d8fbe705955a8919491064c9c7f36991
  				Safety option to keep boot IRQs enabled. This
  				should never be necessary.
 diff --git a/drivers/pci/quirks.c b/drivers/pci/quirks.c
-index f6de411d822966f87a0388a5f32b530de519ccbf..51c61bd1a5e0542580cea90624dbec81b0bde200 100644
+index 79c44d88792ac..9ba612b331740 100644
 --- a/drivers/pci/quirks.c
 +++ b/drivers/pci/quirks.c
-@@ -289,6 +289,106 @@ static int __init pci_apply_final_quirks(void)
+@@ -293,6 +293,106 @@ static int __init pci_apply_final_quirks(void)
  }
  fs_initcall_sync(pci_apply_final_quirks);
  
@@ -185,7 +185,7 @@ index f6de411d822966f87a0388a5f32b530de519ccbf..51c61bd1a5e0542580cea90624dbec81
  /*
   * Decoding should be disabled for a PCI device during BAR sizing to avoid
   * conflict. But doing so may cause problems on host bridge and perhaps other
-@@ -5187,6 +5287,8 @@ static const struct pci_dev_acs_enabled {
+@@ -5211,6 +5311,8 @@ static const struct pci_dev_acs_enabled {
  	{ PCI_VENDOR_ID_CAVIUM, 0xA060, pci_quirk_mf_endpoint_acs },
  	/* APM X-Gene */
  	{ PCI_VENDOR_ID_AMCC, 0xE004, pci_quirk_xgene_acs },
@@ -194,3 +194,6 @@ index f6de411d822966f87a0388a5f32b530de519ccbf..51c61bd1a5e0542580cea90624dbec81
  	/* Ampere Computing */
  	{ PCI_VENDOR_ID_AMPERE, 0xE005, pci_quirk_xgene_acs },
  	{ PCI_VENDOR_ID_AMPERE, 0xE006, pci_quirk_xgene_acs },
+-- 
+2.47.3
+

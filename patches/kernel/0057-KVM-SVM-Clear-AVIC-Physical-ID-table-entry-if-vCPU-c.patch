@@ -36,7 +36,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  3 files changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/arch/x86/kvm/svm/avic.c b/arch/x86/kvm/svm/avic.c
-index 6382937f61015dddcf119aaee78e8c8cf683a89e..53289792125788b4dd091807269b8d00a22358bb 100644
+index 6382937f61015..5328979212578 100644
 --- a/arch/x86/kvm/svm/avic.c
 +++ b/arch/x86/kvm/svm/avic.c
 @@ -848,6 +848,14 @@ int avic_init_vcpu(struct vcpu_svm *svm)
@@ -55,10 +55,10 @@ index 6382937f61015dddcf119aaee78e8c8cf683a89e..53289792125788b4dd091807269b8d00
  {
  	avic_handle_dfr_update(vcpu);
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index e0c49941c91cabd873f1082ba6e9eec708316c25..c5090bc7f3a4222d490d0c68af955d4de62084f0 100644
+index 251c1ca443fcc..96b45e6460d46 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
-@@ -1273,7 +1273,7 @@ static int svm_vcpu_create(struct kvm_vcpu *vcpu)
+@@ -1286,7 +1286,7 @@ static int svm_vcpu_create(struct kvm_vcpu *vcpu)
  	svm->msrpm = svm_vcpu_alloc_msrpm();
  	if (!svm->msrpm) {
  		err = -ENOMEM;
@@ -67,7 +67,7 @@ index e0c49941c91cabd873f1082ba6e9eec708316c25..c5090bc7f3a4222d490d0c68af955d4d
  	}
  
  	svm->x2avic_msrs_intercepted = true;
-@@ -1287,6 +1287,8 @@ static int svm_vcpu_create(struct kvm_vcpu *vcpu)
+@@ -1300,6 +1300,8 @@ static int svm_vcpu_create(struct kvm_vcpu *vcpu)
  
  	return 0;
  
@@ -76,7 +76,7 @@ index e0c49941c91cabd873f1082ba6e9eec708316c25..c5090bc7f3a4222d490d0c68af955d4d
  error_free_sev:
  	sev_free_vcpu(vcpu);
  error_free_vmcb_page:
-@@ -1301,6 +1303,8 @@ static void svm_vcpu_free(struct kvm_vcpu *vcpu)
+@@ -1314,6 +1316,8 @@ static void svm_vcpu_free(struct kvm_vcpu *vcpu)
  
  	WARN_ON_ONCE(!list_empty(&svm->ir_list));
  
@@ -86,7 +86,7 @@ index e0c49941c91cabd873f1082ba6e9eec708316c25..c5090bc7f3a4222d490d0c68af955d4d
  	svm_free_nested(svm);
  
 diff --git a/arch/x86/kvm/svm/svm.h b/arch/x86/kvm/svm/svm.h
-index 2819bd6bad4346b7285f631fc22e020d509554e8..9f974566ead2f06e4b403d1a24915a4abb584574 100644
+index 2819bd6bad434..9f974566ead2f 100644
 --- a/arch/x86/kvm/svm/svm.h
 +++ b/arch/x86/kvm/svm/svm.h
 @@ -849,6 +849,7 @@ void avic_init_vmcb(struct vcpu_svm *svm, struct vmcb *vmcb);
@@ -97,3 +97,6 @@ index 2819bd6bad4346b7285f631fc22e020d509554e8..9f974566ead2f06e4b403d1a24915a4a
  void avic_vcpu_load(struct kvm_vcpu *vcpu, int cpu);
  void avic_vcpu_put(struct kvm_vcpu *vcpu);
  void avic_apicv_post_state_restore(struct kvm_vcpu *vcpu);
+-- 
+2.47.3
+

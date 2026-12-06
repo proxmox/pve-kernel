@@ -35,7 +35,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 3 insertions(+)
 
 diff --git a/arch/x86/kvm/vmx/vmx.c b/arch/x86/kvm/vmx/vmx.c
-index 716850bda189e817dd5e469f9aac0706f8d4169f..6569fbb1f44784d0e5b3da26b167e0a052f2873d 100644
+index 716850bda189e..6569fbb1f4478 100644
 --- a/arch/x86/kvm/vmx/vmx.c
 +++ b/arch/x86/kvm/vmx/vmx.c
 @@ -7766,6 +7766,9 @@ void vmx_vcpu_free(struct kvm_vcpu *vcpu)
@@ -48,3 +48,6 @@ index 716850bda189e817dd5e469f9aac0706f8d4169f..6569fbb1f44784d0e5b3da26b167e0a0
  }
  
  int vmx_vcpu_create(struct kvm_vcpu *vcpu)
+-- 
+2.47.3
+

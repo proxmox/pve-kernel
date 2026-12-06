@@ -26,10 +26,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  4 files changed, 43 insertions(+), 8 deletions(-)
 
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index eee1bf8ab988611cb5ae0f8fa0442b5dca0566d2..84ee170768128bbf2f21e4d4760f6ec10d04dd40 100644
+index b70b414493c99..232c8da89b2b1 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -5572,7 +5572,6 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5582,7 +5582,6 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  {
  	unsigned byte;
  
@@ -37,7 +37,7 @@ index eee1bf8ab988611cb5ae0f8fa0442b5dca0566d2..84ee170768128bbf2f21e4d4760f6ec1
  	const u16 w = ACC_BITS_MASK(ACC_WRITE_MASK);
  	const u16 r = ACC_BITS_MASK(ACC_READ_MASK);
  
-@@ -5613,8 +5612,18 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5623,8 +5622,18 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  		u16 smapf = 0;
  
  		if (ept) {
@@ -58,7 +58,7 @@ index eee1bf8ab988611cb5ae0f8fa0442b5dca0566d2..84ee170768128bbf2f21e4d4760f6ec1
  
  			/* Faults from kernel mode accesses to user pages */
 diff --git a/arch/x86/kvm/mmu/paging_tmpl.h b/arch/x86/kvm/mmu/paging_tmpl.h
-index bfc538b03e4c0dcaffcc7763e913e6c44dacd9e2..9202b4110eb4961c007f4ed983fb51eb735fd17e 100644
+index 376b4db45f61e..24e1adfc2c21e 100644
 --- a/arch/x86/kvm/mmu/paging_tmpl.h
 +++ b/arch/x86/kvm/mmu/paging_tmpl.h
 @@ -124,12 +124,17 @@ static inline void FNAME(protect_clean_gpte)(struct kvm_mmu *mmu, unsigned *acce
@@ -109,7 +109,7 @@ index bfc538b03e4c0dcaffcc7763e913e6c44dacd9e2..9202b4110eb4961c007f4ed983fb51eb
  #else
  	/*
  	 * P is set here, so the page is always readable and W/U/!NX represent
-@@ -331,7 +343,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
+@@ -338,7 +350,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
  	if (walker->level == PT32E_ROOT_LEVEL) {
  		pte = mmu->get_pdptr(vcpu, (addr >> 30) & 3);
  		trace_kvm_mmu_paging_element(pte, walker->level);
@@ -118,7 +118,7 @@ index bfc538b03e4c0dcaffcc7763e913e6c44dacd9e2..9202b4110eb4961c007f4ed983fb51eb
  			goto error;
  		--walker->level;
  	}
-@@ -415,7 +427,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
+@@ -422,7 +434,7 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
  		 */
  		pte_access = pt_access & (pte ^ walk_nx_mask);
  
@@ -127,7 +127,7 @@ index bfc538b03e4c0dcaffcc7763e913e6c44dacd9e2..9202b4110eb4961c007f4ed983fb51eb
  			goto error;
  
  		if (unlikely(FNAME(is_rsvd_bits_set)(mmu, pte, walker->level))) {
-@@ -538,6 +550,9 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
+@@ -547,6 +559,9 @@ static int FNAME(walk_addr_generic)(struct guest_walker *walker,
  		 * ACC_*_MASK flags!
  		 */
  		walker->fault.exit_qualification |= EPT_VIOLATION_RWX_TO_PROT(pte_access);
@@ -138,7 +138,7 @@ index bfc538b03e4c0dcaffcc7763e913e6c44dacd9e2..9202b4110eb4961c007f4ed983fb51eb
  #endif
  	walker->fault.address = addr;
 diff --git a/arch/x86/kvm/mmu/spte.h b/arch/x86/kvm/mmu/spte.h
-index f5261d993eac0316e5115f3cc63ae53d9989f625..fe9571837fee6d37b8dfbc7ac66609688111925e 100644
+index f5261d993eac0..fe9571837fee6 100644
 --- a/arch/x86/kvm/mmu/spte.h
 +++ b/arch/x86/kvm/mmu/spte.h
 @@ -395,6 +395,8 @@ static inline bool __is_rsvd_bits_set(struct rsvd_bits_validate *rsvd_check,
@@ -151,10 +151,10 @@ index f5261d993eac0316e5115f3cc63ae53d9989f625..fe9571837fee6d37b8dfbc7ac6660968
  }
  
 diff --git a/arch/x86/kvm/vmx/nested.c b/arch/x86/kvm/vmx/nested.c
-index 29a37d386e85b0359d26ca080ccaac0a57e97511..2603ae03da3acc7ff648b3daff5068291d64adc4 100644
+index 4d18e02e06835..c5a64d7369ec4 100644
 --- a/arch/x86/kvm/vmx/nested.c
 +++ b/arch/x86/kvm/vmx/nested.c
-@@ -7483,6 +7483,15 @@ static gpa_t vmx_translate_nested_gpa(struct kvm_vcpu *vcpu, gpa_t gpa,
+@@ -7484,6 +7484,15 @@ static gpa_t vmx_translate_nested_gpa(struct kvm_vcpu *vcpu, gpa_t gpa,
  	struct kvm_mmu *mmu = vcpu->arch.mmu;
  
  	BUG_ON(!mmu_is_nested(vcpu));
@@ -170,3 +170,6 @@ index 29a37d386e85b0359d26ca080ccaac0a57e97511..2603ae03da3acc7ff648b3daff506829
  	return mmu->gva_to_gpa(vcpu, mmu, gpa, access, exception);
  }
  
+-- 
+2.47.3
+

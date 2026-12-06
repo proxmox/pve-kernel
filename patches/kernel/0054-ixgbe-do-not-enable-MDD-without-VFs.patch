@@ -26,7 +26,7 @@ Link: https://lore.kernel.org/all/20261004193704.2895700-3-t.lamprecht@proxmox.c
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/drivers/net/ethernet/intel/ixgbe/ixgbe_main.c b/drivers/net/ethernet/intel/ixgbe/ixgbe_main.c
-index e44dd1cb91ee682b05d7967551a62921abb5f4ce..0843249d8ae0233e9cddb18fb67373b2e8f13bb0 100644
+index e813aa5af053f..1ad26787fe471 100644
 --- a/drivers/net/ethernet/intel/ixgbe/ixgbe_main.c
 +++ b/drivers/net/ethernet/intel/ixgbe/ixgbe_main.c
 @@ -4132,7 +4132,7 @@ static void ixgbe_set_rx_drop_en(struct ixgbe_adapter *adapter)
@@ -38,3 +38,6 @@ index e44dd1cb91ee682b05d7967551a62921abb5f4ce..0843249d8ae0233e9cddb18fb67373b2
  		hw->mac.ops.enable_mdd(hw);
  }
  
+-- 
+2.47.3
+

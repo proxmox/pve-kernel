@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tianyi Gao <tianyi@cloudflare.com>
+Date: Mon, 16 Nov 2026 16:28:34 +0000
+Subject: [PATCH] xsk: reject TX checksum requests that overflow
+ skb->csum_start
+
+xsk_skb_metadata() sets the u16 skb->csum_start to hr + csum_start. With
+64K pages, csum_start can be close to U16_MAX, so the sum can overflow.
+The checksum offset then becomes negative. With XDP_UMEM_TX_SW_CSUM,
+skb_checksum_help() triggers a warning. Without it, the device gets a
+CHECKSUM_PARTIAL skb with a negative offset.
+
+Reject this with -EINVAL. Use the limit of skb_partial_csum_set(), which
+also rejects U16_MAX, the "not set" value of transport_header. That
+helper cannot be used here, as the skb built for an IFF_TX_SKB_NO_LINEAR
+device has no linear data.
+
+Fixes: 48eb03dd2630 ("xsk: Add TX timestamp and TX checksum offload support")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-203545@kernel.org/
+Signed-off-by: Tianyi Gao <tianyi@cloudflare.com>
+Acked-by: Stanislav Fomichev <sdf@fomichev.me>
+Link: https://patch.msgid.link/20261116162834.30087-1-tianyi@cloudflare.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit 4fdfed6d0990c82ce3c268814ba1b2c6ad0ce49d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/xdp/xsk.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/net/xdp/xsk.c b/net/xdp/xsk.c
+index dac2f26a84c25..6099bcd508803 100644
+--- a/net/xdp/xsk.c
++++ b/net/xdp/xsk.c
+@@ -897,7 +897,8 @@ static int xsk_skb_metadata(struct sk_buff *skb, void *buffer,
+ 		csum_offset = READ_ONCE(meta->request.csum_offset);
+ 
+ 		if (unlikely(csum_start + csum_offset +
+-			     sizeof(__sum16) > desc->len))
++			     sizeof(__sum16) > desc->len ||
++			     hr + csum_start >= U16_MAX))
+ 			return -EINVAL;
+ 
+ 		skb->csum_start = hr + csum_start;
+-- 
+2.47.3
+

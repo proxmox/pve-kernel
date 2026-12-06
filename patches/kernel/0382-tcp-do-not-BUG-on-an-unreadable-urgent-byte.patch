@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Junyoung Jang <graypanda.inzag@gmail.com>
+Date: Wed, 25 Nov 2026 21:42:11 +0900
+Subject: [PATCH] tcp: do not BUG on an unreadable urgent byte
+
+tcp_urg() checks that the urgent byte offset is within skb->len and
+then calls skb_copy_bits(). The byte can still lie in an unreadable
+Device Memory fragment. In that case skb_copy_bits() returns -EFAULT
+and tcp_urg() calls BUG().
+
+Mark the byte as TCP_URG_READ when the copy fails. Leaving
+TCP_URG_NOTYET pending lets a later segment retry the old urgent
+pointer: the unsigned offset can wrap into that segment's TCP header
+and return a header byte through MSG_OOB. Clearing urg_data instead
+would drop the urgent-byte hole and make ordinary recvmsg() hit
+-EFAULT on the unreadable byte. TCP_URG_READ prevents the retry and
+lets the receive path skip the hole until copied_seq passes urg_seq.
+
+A custom LLM agent developed by the authors found this issue.
+The author manually reviewed the root cause and tested the reproducer
+and fix. A test-only netfilter module put a loopback MSG_OOB byte
+in an unreadable skb fragment. On a 7.4.0-rc2 KASAN kernel, the
+original code hit BUG(). The return-only fix avoided the BUG but let
+a later MSG_OOB read return a byte from the next TCP header. With
+this fix, that read returned -EINVAL, and a normal MSG_OOB control
+still returned its byte. A test-only KUnit case seeded TCP_URG_READ
+on a synthetic NET_IOV_DMABUF skb and confirmed that a successful
+MSG_SOCK_DEVMEM read clears it. Device Memory hardware was not tested.
+
+Fixes: 65249feb6b3d ("net: add support for skbs with unreadable frags")
+Co-developed-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Junyoung Jang <graypanda.inzag@gmail.com>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261125124212.4145820-1-graypanda.inzag@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 7382c17cf306b95e4cdc118b6be1288855d87ede)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/tcp_input.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
+index f09cbdde61711..964ca958bfa32 100644
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -6358,8 +6358,10 @@ static void tcp_urg(struct sock *sk, struct sk_buff *skb, const struct tcphdr *t
+ 		/* Is the urgent pointer pointing into this packet? */
+ 		if (ptr < skb->len) {
+ 			u8 tmp;
+-			if (skb_copy_bits(skb, ptr, &tmp, 1))
+-				BUG();
++			if (skb_copy_bits(skb, ptr, &tmp, 1)) {
++				WRITE_ONCE(tp->urg_data, TCP_URG_READ);
++				return;
++			}
+ 			WRITE_ONCE(tp->urg_data, TCP_URG_VALID | tmp);
+ 			if (!sock_flag(sk, SOCK_DEAD))
+ 				READ_ONCE(sk->sk_data_ready)(sk);
+-- 
+2.47.3
+

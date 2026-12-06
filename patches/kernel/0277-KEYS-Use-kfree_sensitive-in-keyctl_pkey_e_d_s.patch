@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guicai Ma <maguicai@kylinos.cn>
+Date: Tue, 24 Nov 2026 00:28:49 -0500
+Subject: [PATCH] KEYS: Use kfree_sensitive() in keyctl_pkey_e_d_s()
+
+keyctl_pkey_e_d_s() frees the temporary 'in' and 'out' buffers with
+kfree(). For encrypt, decrypt and sign operations these buffers hold
+plaintext or other sensitive data.
+
+Free them with kfree_sensitive() instead.
+
+Closes: https://sashiko.dev/#/bug/linux-4199b169-0b8d-4055-9a71-6b5b79e38eb3
+Fixes: 00d60fd3b932 ("KEYS: Provide keyctls to drive the new key type ops for asymmetric keys [ver #2]")
+Cc: stable@vger.kernel.org
+Signed-off-by: Guicai Ma <maguicai@kylinos.cn>
+Link: https://lore.kernel.org/r/20261124052849.940005-1-maguicai@kylinos.cn
+Signed-off-by: Jarkko Sakkinen <jarkko@kernel.org>
+(cherry picked from commit f779bd424bf27e17cee57c94f068328be29f3662)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/keys/keyctl_pkey.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/security/keys/keyctl_pkey.c b/security/keys/keyctl_pkey.c
+index 15b6bf6399b59..23aae53e045ed 100644
+--- a/security/keys/keyctl_pkey.c
++++ b/security/keys/keyctl_pkey.c
+@@ -268,9 +268,9 @@ long keyctl_pkey_e_d_s(int op,
+ 		ret = -EFAULT;
+ 
+ error_out:
+-	kfree(out);
++	kfree_sensitive(out);
+ error_in:
+-	kfree(in);
++	kfree_sensitive(in);
+ error_params:
+ 	keyctl_pkey_params_free(&params);
+ 	return ret;
+-- 
+2.47.3
+

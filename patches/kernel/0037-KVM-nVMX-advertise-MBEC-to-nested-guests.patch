@@ -24,7 +24,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  4 files changed, 22 insertions(+), 8 deletions(-)
 
 diff --git a/arch/x86/kvm/mmu.h b/arch/x86/kvm/mmu.h
-index 5392e25c1222fa180ce0e487cadd0d6f3448962c..bc88e06efd46c40c7e1eeb437647b540b4b9fb2f 100644
+index 5392e25c1222f..bc88e06efd46c 100644
 --- a/arch/x86/kvm/mmu.h
 +++ b/arch/x86/kvm/mmu.h
 @@ -100,7 +100,7 @@ void kvm_init_shadow_npt_mmu(struct kvm_vcpu *vcpu, unsigned long cr0,
@@ -37,10 +37,10 @@ index 5392e25c1222fa180ce0e487cadd0d6f3448962c..bc88e06efd46c40c7e1eeb437647b540
  int kvm_handle_page_fault(struct kvm_vcpu *vcpu, u64 error_code,
  				u64 fault_address, char *insn, int insn_len);
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index 84ee170768128bbf2f21e4d4760f6ec10d04dd40..738e556d7410a7e13d651f364f33d9d65c881f87 100644
+index 232c8da89b2b1..e1b7007913239 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -5964,7 +5964,7 @@ EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_init_shadow_npt_mmu);
+@@ -5974,7 +5974,7 @@ EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_init_shadow_npt_mmu);
  
  static union kvm_cpu_role
  kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
@@ -49,7 +49,7 @@ index 84ee170768128bbf2f21e4d4760f6ec10d04dd40..738e556d7410a7e13d651f364f33d9d6
  {
  	union kvm_cpu_role role = {0};
  
-@@ -5974,6 +5974,7 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
+@@ -5984,6 +5984,7 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
  	 */
  	WARN_ON_ONCE(is_smm(vcpu));
  	role.base.level = level;
@@ -57,7 +57,7 @@ index 84ee170768128bbf2f21e4d4760f6ec10d04dd40..738e556d7410a7e13d651f364f33d9d6
  	role.base.has_4_byte_gpte = false;
  	role.base.direct = false;
  	role.base.ad_disabled = !accessed_dirty;
-@@ -5989,13 +5990,13 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
+@@ -5999,13 +6000,13 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
  
  void kvm_init_shadow_ept_mmu(struct kvm_vcpu *vcpu, bool execonly,
  			     int huge_page_level, bool accessed_dirty,
@@ -74,7 +74,7 @@ index 84ee170768128bbf2f21e4d4760f6ec10d04dd40..738e556d7410a7e13d651f364f33d9d6
  	if (new_mode.as_u64 != context->cpu_role.as_u64) {
  		/* EPT, and thus nested EPT, does not consume CR0, CR4, nor EFER. */
 diff --git a/arch/x86/kvm/mmu/spte.c b/arch/x86/kvm/mmu/spte.c
-index 15571bbeaf34d8bf42747997a1aeddf2b2865ce5..ec521f31176c4a56c5427dabac0c9385e6bbff4a 100644
+index 15571bbeaf34d..ec521f31176c4 100644
 --- a/arch/x86/kvm/mmu/spte.c
 +++ b/arch/x86/kvm/mmu/spte.c
 @@ -517,10 +517,12 @@ void kvm_mmu_set_ept_masks(bool has_ad_bits)
@@ -95,7 +95,7 @@ index 15571bbeaf34d8bf42747997a1aeddf2b2865ce5..ec521f31176c4a56c5427dabac0c9385
  	shadow_xu_mask		= VMX_EPT_USER_EXECUTABLE_MASK;
  	shadow_present_mask	= VMX_EPT_SUPPRESS_VE_BIT;
 diff --git a/arch/x86/kvm/vmx/nested.c b/arch/x86/kvm/vmx/nested.c
-index 2603ae03da3acc7ff648b3daff5068291d64adc4..1f69498c4a0bfff9d161b1fab177c50412f2751d 100644
+index c5a64d7369ec4..25b57a6134512 100644
 --- a/arch/x86/kvm/vmx/nested.c
 +++ b/arch/x86/kvm/vmx/nested.c
 @@ -494,6 +494,13 @@ static void nested_ept_inject_page_fault(struct kvm_vcpu *vcpu,
@@ -120,7 +120,7 @@ index 2603ae03da3acc7ff648b3daff5068291d64adc4..1f69498c4a0bfff9d161b1fab177c504
  				nested_ept_get_eptp(vcpu));
  }
  
-@@ -7288,6 +7296,9 @@ static void nested_vmx_setup_secondary_ctls(u32 ept_caps,
+@@ -7289,6 +7297,9 @@ static void nested_vmx_setup_secondary_ctls(u32 ept_caps,
  			msrs->ept_caps |= VMX_EPT_AD_BIT;
  		}
  
@@ -130,3 +130,6 @@ index 2603ae03da3acc7ff648b3daff5068291d64adc4..1f69498c4a0bfff9d161b1fab177c504
  		/*
  		 * Advertise EPTP switching irrespective of hardware support,
  		 * KVM emulates it in software so long as VMFUNC is supported.
+-- 
+2.47.3
+

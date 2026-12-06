@@ -19,7 +19,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 68 deletions(-)
 
 diff --git a/drivers/iommu/intel/iommu.c b/drivers/iommu/intel/iommu.c
-index 188f0aa808a0e19f3d3d69431543851f2265a6cd..c9e851771a48969992fe65f39a05e63982ebfbc3 100644
+index 188f0aa808a0e..c9e851771a489 100644
 --- a/drivers/iommu/intel/iommu.c
 +++ b/drivers/iommu/intel/iommu.c
 @@ -4021,74 +4021,6 @@ DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_INTEL, 0x1632, quirk_iommu_igfx);
@@ -97,3 +97,6 @@ index 188f0aa808a0e19f3d3d69431543851f2265a6cd..c9e851771a48969992fe65f39a05e639
  /* disable IPU dmar support */
  DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_INTEL, PCI_ANY_ID, quirk_iommu_ipu);
  
+-- 
+2.47.3
+

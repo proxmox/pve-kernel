@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Metzmacher <metze@samba.org>
+Date: Fri, 27 Nov 2026 13:41:41 +0100
+Subject: [PATCH] smb: client: use a counter for the nonce of encrypted
+ messages
+
+The nonce of an encrypted message must not be used for any other
+encrypted message within the session (MS-SMB2 3.1.4.3).
+fill_transform_hdr() filled it with random bytes, which only makes a
+collision unlikely: with 11 random bytes for AES-CCM and 12 for AES-GCM
+the probability of a collision after n messages is about n^2 / 2^89 or
+n^2 / 2^97. But with AES-CCM and AES-GCM a reused nonce reveals the XOR
+of the two plaintexts and, for AES-GCM, the authentication key, which
+allows forging messages.
+
+Like Samba, use a 64-bit counter of the session for the first 8 bytes
+of the nonce, followed by random bits chosen when the session is
+allocated, 32 bits for AES-GCM and 24 bits for AES-CCM. This makes the
+nonce unique for the session, also
+when several channels encrypt in parallel, see smb3_new_enc_nonce().
+
+fill_transform_hdr() now fails if the session isn't found, like
+crypt_message() does when it looks up the encryption key.
+
+Fixes: 026e93dc0a3e ("CIFS: Encrypt SMB3 requests before sending")
+Cc: stable@vger.kernel.org
+Cc: Paulo Alcantara <pc@manguebit.org>
+Cc: Namjae Jeon <linkinjeon@kernel.org>
+Cc: Ronnie Sahlberg <ronniesahlberg@gmail.com>
+Cc: Shyam Prasad N <sprasad@microsoft.com>
+Cc: Tom Talpey <tom@talpey.com>
+Cc: Bharath SM <bharathsm@microsoft.com>
+Cc: linux-cifs@vger.kernel.org
+Cc: samba-technical@lists.samba.org
+Signed-off-by: Stefan Metzmacher <metze@samba.org>
+Reviewed-by: Namjae Jeon <linkinjeon@kernel.org>
+Signed-off-by: Paulo Alcantara <pc@manguebit.org>
+(cherry picked from commit 00f21240b7d35885ecc74437232e56523e04ad3f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/smb/client/cifsglob.h |  3 ++
+ fs/smb/client/misc.c     |  2 ++
+ fs/smb/client/smb2ops.c  | 73 +++++++++++++++++++++++++++++++++++-----
+ 3 files changed, 69 insertions(+), 9 deletions(-)
+
+diff --git a/fs/smb/client/cifsglob.h b/fs/smb/client/cifsglob.h
+index ce94605f955ed..aa98cae2eec38 100644
+--- a/fs/smb/client/cifsglob.h
++++ b/fs/smb/client/cifsglob.h
+@@ -1095,6 +1095,9 @@ struct cifs_ses {
+ 	__u16 session_flags;
+ 	__u8 smb3signingkey[SMB3_SIGN_KEY_SIZE];
+ 	__u8 smb3encryptionkey[SMB3_ENC_DEC_KEY_SIZE];
++	/* see smb3_new_enc_nonce() */
++	atomic64_t enc_nonce_low;
++	u32 enc_nonce_high;
+ 	__u8 smb3decryptionkey[SMB3_ENC_DEC_KEY_SIZE];
+ 	__u8 preauth_sha_hash[SMB2_PREAUTH_HASH_SIZE];
+ 
+diff --git a/fs/smb/client/misc.c b/fs/smb/client/misc.c
+index f3ec521372604..494612f8ba84b 100644
+--- a/fs/smb/client/misc.c
++++ b/fs/smb/client/misc.c
+@@ -84,6 +84,8 @@ sesInfoAlloc(void)
+ 		spin_lock_init(&ret_buf->iface_lock);
+ 		INIT_LIST_HEAD(&ret_buf->iface_list);
+ 		spin_lock_init(&ret_buf->chan_lock);
++		get_random_bytes(&ret_buf->enc_nonce_high,
++				 sizeof(ret_buf->enc_nonce_high));
+ 	}
+ 	return ret_buf;
+ }
+diff --git a/fs/smb/client/smb2ops.c b/fs/smb/client/smb2ops.c
+index 4c24600f700f7..543d8ae479c9e 100644
+--- a/fs/smb/client/smb2ops.c
++++ b/fs/smb/client/smb2ops.c
+@@ -4681,9 +4681,64 @@ smb2_dir_needs_close(struct cifsFileInfo *cfile)
+ 	return !cfile->invalidHandle;
+ }
+ 
+-static void
+-fill_transform_hdr(struct smb2_transform_hdr *tr_hdr, unsigned int orig_len,
+-		   struct smb_rqst *old_rq, __le16 cipher_type)
++/*
++ * The nonce of an encrypted message must not be used for any other encrypted
++ * message within the session (MS-SMB2 3.1.4.3), a random nonce only makes a
++ * collision unlikely, but with AES-GCM and AES-CCM a reused nonce reveals the
++ * XOR of the plaintexts and allows forgeries.
++ *
++ * So, like Samba, the nonce is a 64-bit counter of the session followed by
++ * random bits chosen when the session is allocated, 32 bits for AES-GCM and
++ * 24 bits for AES-CCM.
++ */
++static int smb3_new_enc_nonce(struct TCP_Server_Info *server,
++			      __u64 ses_id, __le16 cipher_type, u8 *nonce)
++{
++	struct cifs_ses *ses;
++	bool found = false;
++	u32 high = 0;
++	u64 low = 0;
++
++	if (SERVER_IS_CHAN(server))
++		server = server->primary_server;
++
++	spin_lock(&cifs_tcp_ses_lock);
++	list_for_each_entry(ses, &server->smb_ses_list, smb_ses_list) {
++		if (ses->Suid == ses_id) {
++			low = atomic64_inc_return(&ses->enc_nonce_low);
++			high = ses->enc_nonce_high;
++			found = true;
++			break;
++		}
++	}
++	spin_unlock(&cifs_tcp_ses_lock);
++
++	if (!found) {
++		trace_smb3_ses_not_found(ses_id);
++		return -EAGAIN;
++	}
++
++	/* the counter can't wrap in practice, but never reuse a nonce */
++	if (WARN_ON_ONCE(low == 0))
++		return -EIO;
++
++	put_unaligned_le64(low, nonce);
++	if ((cipher_type == SMB2_ENCRYPTION_AES128_GCM) ||
++	    (cipher_type == SMB2_ENCRYPTION_AES256_GCM)) {
++		put_unaligned_le32(high, nonce + 8);
++	} else {
++		nonce[8] = high;
++		nonce[9] = high >> 8;
++		nonce[10] = high >> 16;
++	}
++
++	return 0;
++}
++
++static int fill_transform_hdr(struct TCP_Server_Info *server,
++			      struct smb2_transform_hdr *tr_hdr,
++			      unsigned int orig_len,
++			      struct smb_rqst *old_rq)
+ {
+ 	struct smb2_hdr *shdr =
+ 			(struct smb2_hdr *)old_rq->rq_iov[0].iov_base;
+@@ -4692,12 +4747,10 @@ fill_transform_hdr(struct smb2_transform_hdr *tr_hdr, unsigned int orig_len,
+ 	tr_hdr->ProtocolId = SMB2_TRANSFORM_PROTO_NUM;
+ 	tr_hdr->OriginalMessageSize = cpu_to_le32(orig_len);
+ 	tr_hdr->Flags = cpu_to_le16(0x01);
+-	if ((cipher_type == SMB2_ENCRYPTION_AES128_GCM) ||
+-	    (cipher_type == SMB2_ENCRYPTION_AES256_GCM))
+-		get_random_bytes(&tr_hdr->Nonce, SMB3_AES_GCM_NONCE);
+-	else
+-		get_random_bytes(&tr_hdr->Nonce, SMB3_AES_CCM_NONCE);
+ 	memcpy(&tr_hdr->SessionId, &shdr->SessionId, 8);
++
++	return smb3_new_enc_nonce(server, le64_to_cpu(shdr->SessionId),
++				  server->cipher_type, tr_hdr->Nonce);
+ }
+ 
+ static void *smb2_aead_req_alloc(struct crypto_aead *tfm, const struct smb_rqst *rqst,
+@@ -4970,7 +5023,9 @@ smb3_init_transform_rq(struct TCP_Server_Info *server, int num_rqst,
+ 	}
+ 
+ 	/* fill the 1st iov with a transform header */
+-	fill_transform_hdr(tr_hdr, orig_len, old_rq, server->cipher_type);
++	rc = fill_transform_hdr(server, tr_hdr, orig_len, old_rq);
++	if (rc)
++		goto err_free;
+ 
+ 	rc = crypt_message(server, num_rqst, new_rq, 1, server->secmech.enc);
+ 	cifs_dbg(FYI, "Encrypt message returned %d\n", rc);
+-- 
+2.47.3
+

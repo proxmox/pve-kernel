@@ -23,7 +23,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  4 files changed, 23 insertions(+), 17 deletions(-)
 
 diff --git a/Documentation/virt/kvm/x86/mmu.rst b/Documentation/virt/kvm/x86/mmu.rst
-index 2b3b6d442302b756f397360eb445a6d1a0f9c76b..666aa179601a1d8c0fcfc9e540cc319d2e736f6e 100644
+index 2b3b6d442302b..666aa179601a1 100644
 --- a/Documentation/virt/kvm/x86/mmu.rst
 +++ b/Documentation/virt/kvm/x86/mmu.rst
 @@ -184,10 +184,8 @@ Shadow pages contain the following information:
@@ -51,7 +51,7 @@ index 2b3b6d442302b756f397360eb445a6d1a0f9c76b..666aa179601a1d8c0fcfc9e540cc319d
  
  Large pages
 diff --git a/arch/x86/include/asm/kvm-x86-ops.h b/arch/x86/include/asm/kvm-x86-ops.h
-index 88ff2bbdf1952a97d4b427b3f8e70b6f3f031188..c398b49a1238df3e972b3e8a137189af3185584a 100644
+index 88ff2bbdf1952..c398b49a1238d 100644
 --- a/arch/x86/include/asm/kvm-x86-ops.h
 +++ b/arch/x86/include/asm/kvm-x86-ops.h
 @@ -94,6 +94,7 @@ KVM_X86_OP_OPTIONAL(sync_pir_to_irr)
@@ -63,7 +63,7 @@ index 88ff2bbdf1952a97d4b427b3f8e70b6f3f031188..c398b49a1238df3e972b3e8a137189af
  KVM_X86_OP_OPTIONAL(link_external_spt)
  KVM_X86_OP_OPTIONAL(set_external_spte)
 diff --git a/arch/x86/include/asm/kvm_host.h b/arch/x86/include/asm/kvm_host.h
-index 54efda3a395ede00e2650b24c36edfb0759556ba..64a35cb43f89679010a6baf60e6f15d34e9b453e 100644
+index 54efda3a395ed..64a35cb43f896 100644
 --- a/arch/x86/include/asm/kvm_host.h
 +++ b/arch/x86/include/asm/kvm_host.h
 @@ -344,8 +344,8 @@ struct kvm_kernel_irq_routing_entry;
@@ -130,7 +130,7 @@ index 54efda3a395ede00e2650b24c36edfb0759556ba..64a35cb43f89679010a6baf60e6f15d3
  	void (*load_mmu_pgd)(struct kvm_vcpu *vcpu, hpa_t root_hpa,
  			     int root_level);
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index 419ea5899255d92e27ccf4c6cd04584464358121..eee1bf8ab988611cb5ae0f8fa0442b5dca0566d2 100644
+index 2a94b40e82f52..b70b414493c99 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
 @@ -229,7 +229,7 @@ static inline bool __maybe_unused is_##reg##_##name(struct kvm_mmu *mmu)	\
@@ -142,7 +142,7 @@ index 419ea5899255d92e27ccf4c6cd04584464358121..eee1bf8ab988611cb5ae0f8fa0442b5d
  BUILD_MMU_ROLE_ACCESSOR(ext,  cr4, smap);
  BUILD_MMU_ROLE_ACCESSOR(ext,  cr4, pke);
  BUILD_MMU_ROLE_ACCESSOR(ext,  cr4, la57);
-@@ -5769,7 +5769,7 @@ static union kvm_cpu_role kvm_calc_cpu_role(struct kvm_vcpu *vcpu,
+@@ -5779,7 +5779,7 @@ static union kvm_cpu_role kvm_calc_cpu_role(struct kvm_vcpu *vcpu,
  
  	role.base.efer_nx = ____is_efer_nx(regs);
  	role.base.cr0_wp = ____is_cr0_wp(regs);
@@ -151,7 +151,7 @@ index 419ea5899255d92e27ccf4c6cd04584464358121..eee1bf8ab988611cb5ae0f8fa0442b5d
  	role.base.smap_andnot_wp = ____is_cr4_smap(regs) && !____is_cr0_wp(regs);
  	role.base.has_4_byte_gpte = !____is_cr4_pae(regs);
  
-@@ -5781,7 +5781,6 @@ static union kvm_cpu_role kvm_calc_cpu_role(struct kvm_vcpu *vcpu,
+@@ -5791,7 +5791,6 @@ static union kvm_cpu_role kvm_calc_cpu_role(struct kvm_vcpu *vcpu,
  	else
  		role.base.level = PT32_ROOT_LEVEL;
  
@@ -159,7 +159,7 @@ index 419ea5899255d92e27ccf4c6cd04584464358121..eee1bf8ab988611cb5ae0f8fa0442b5d
  	role.ext.cr4_smap = ____is_cr4_smap(regs);
  	role.ext.cr4_pse = ____is_cr4_pse(regs);
  
-@@ -5840,6 +5839,7 @@ kvm_calc_tdp_mmu_root_page_role(struct kvm_vcpu *vcpu,
+@@ -5850,6 +5849,7 @@ kvm_calc_tdp_mmu_root_page_role(struct kvm_vcpu *vcpu,
  
  	role.access = ACC_ALL;
  	role.cr0_wp = true;
@@ -167,3 +167,6 @@ index 419ea5899255d92e27ccf4c6cd04584464358121..eee1bf8ab988611cb5ae0f8fa0442b5d
  	role.efer_nx = true;
  	role.smm = cpu_role.base.smm;
  	role.guest_mode = cpu_role.base.guest_mode;
+-- 
+2.47.3
+

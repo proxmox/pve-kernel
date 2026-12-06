@@ -19,10 +19,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 15 insertions(+), 11 deletions(-)
 
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index a718dcc9ce09aaaa961a791fd209bd1a5c2f422e..885d64c122ab63a7ea230a55fd6333b92bed608e 100644
+index 932d2b7b58162..74bfbff3e51f6 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -5587,24 +5587,28 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5597,24 +5597,28 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  		 * that causes a fault with the given PFEC.
  		 */
  
@@ -60,7 +60,7 @@ index a718dcc9ce09aaaa961a791fd209bd1a5c2f422e..885d64c122ab63a7ea230a55fd6333b9
  
  			/* Allow supervisor writes if !cr0.wp */
  			if (!cr0_wp)
-@@ -5612,7 +5616,7 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5622,7 +5626,7 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  
  			/* Disallow supervisor fetches of user code if cr4.smep */
  			if (cr4_smep)
@@ -69,7 +69,7 @@ index a718dcc9ce09aaaa961a791fd209bd1a5c2f422e..885d64c122ab63a7ea230a55fd6333b9
  
  			/*
  			 * SMAP:kernel-mode data accesses from user-mode
-@@ -5633,7 +5637,7 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5643,7 +5647,7 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  				smapf = (pfec & (PFERR_RSVD_MASK|PFERR_FETCH_MASK)) ? 0 : kf;
  		}
  
@@ -78,3 +78,6 @@ index a718dcc9ce09aaaa961a791fd209bd1a5c2f422e..885d64c122ab63a7ea230a55fd6333b9
  	}
  }
  
+-- 
+2.47.3
+

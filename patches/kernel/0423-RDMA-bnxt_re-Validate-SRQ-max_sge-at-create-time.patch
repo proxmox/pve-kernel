@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selvin Xavier <selvin.xavier@broadcom.com>
+Date: Mon, 21 Sep 2026 23:12:25 -0700
+Subject: [PATCH] RDMA/bnxt_re: Validate SRQ max_sge at create time
+
+bnxt_re_create_srq() stored attr.max_sge into srq->qplib_srq.max_sge
+unvalidated, which defeats the num_sge check in
+bnxt_re_post_srq_recv() since that check compares against this same
+attacker-chosen value. Reject max_sge > dev_attr->max_srq_sges at
+create time, and clamp dev_attr->max_srq_sges to BNXT_STATIC_MAX_SGE
+since SRQ WQEs use the fixed-size SGE array.
+
+Fixes: 37cb11acf1f7 ("RDMA/bnxt_re: Add SRQ support for Broadcom adapters")
+Signed-off-by: Selvin Xavier <selvin.xavier@broadcom.com>
+Signed-off-by: Leon Romanovsky <leon@kernel.org>
+(cherry picked from commit 1894ed9a664d19c190ce1bd2146759efbae77e4b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/infiniband/hw/bnxt_re/ib_verbs.c | 8 ++++++++
+ drivers/infiniband/hw/bnxt_re/qplib_sp.c | 2 +-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/infiniband/hw/bnxt_re/ib_verbs.c b/drivers/infiniband/hw/bnxt_re/ib_verbs.c
+index 1e1184e0fbfd6..ed45d12f28c7e 100644
+--- a/drivers/infiniband/hw/bnxt_re/ib_verbs.c
++++ b/drivers/infiniband/hw/bnxt_re/ib_verbs.c
+@@ -1912,6 +1912,14 @@ int bnxt_re_create_srq(struct ib_srq *ib_srq,
+ 		goto exit;
+ 	}
+ 
++	if (srq_init_attr->attr.max_sge > dev_attr->max_srq_sges) {
++		ibdev_err(&rdev->ibdev,
++			  "Create SRQ failed - max_sge %d exceeds supported %d",
++			  srq_init_attr->attr.max_sge, dev_attr->max_srq_sges);
++		rc = -EINVAL;
++		goto exit;
++	}
++
+ 	if (srq_init_attr->srq_type != IB_SRQT_BASIC) {
+ 		rc = -EOPNOTSUPP;
+ 		goto exit;
+diff --git a/drivers/infiniband/hw/bnxt_re/qplib_sp.c b/drivers/infiniband/hw/bnxt_re/qplib_sp.c
+index ec9eb52a8ebf7..9aaa2b5204b8e 100644
+--- a/drivers/infiniband/hw/bnxt_re/qplib_sp.c
++++ b/drivers/infiniband/hw/bnxt_re/qplib_sp.c
+@@ -160,7 +160,7 @@ int bnxt_qplib_get_dev_attr(struct bnxt_qplib_rcfw *rcfw)
+ 
+ 	attr->max_srq = le16_to_cpu(sb->max_srq);
+ 	attr->max_srq_wqes = le32_to_cpu(sb->max_srq_wr) - 1;
+-	attr->max_srq_sges = sb->max_srq_sge;
++	attr->max_srq_sges = min_t(u32, sb->max_srq_sge, BNXT_STATIC_MAX_SGE);
+ 	attr->max_pkey = 1;
+ 	attr->max_inline_data = attr->max_qp_sges * sizeof(struct sq_sge);
+ 	if (!bnxt_qplib_is_chip_gen_p7(rcfw->res->cctx))
+-- 
+2.47.3
+

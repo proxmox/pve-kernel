@@ -18,7 +18,7 @@ Link: https://lore.kernel.org/20260309-tcp_rfc7323_retract_wnd_rfc-v3-3-4c7f96b1
  1 file changed, 1 insertion(+)
 
 diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
-index 3c004cacca56732f57b9b188ae165da44bc8eb0f..60f67e7dcfa078403411fa18c45d39af475d289d 100644
+index c1907e2ef9f9d..e6195d18c17f2 100644
 --- a/net/ipv4/tcp_input.c
 +++ b/net/ipv4/tcp_input.c
 @@ -5774,6 +5774,7 @@ static void tcp_data_queue(struct sock *sk, struct sk_buff *skb)
@@ -29,3 +29,6 @@ index 3c004cacca56732f57b9b188ae165da44bc8eb0f..60f67e7dcfa078403411fa18c45d39af
  		goto out_of_window;
  	}
  
+-- 
+2.47.3
+
