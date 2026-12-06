@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qu Wenruo <wqu@suse.com>
+Date: Fri, 13 Nov 2026 09:03:10 +1030
+Subject: [PATCH 665/672] btrfs: props: validate property values loaded from
+ disk
+
+Sashiko reported an out-of-bounds read during prop_compression_apply().
+It only checks the length for "no" and "none", but not for "lzo", "zlib"
+and "zstd". A crafted or corrupted image with a short value such as "lz"
+makes strncmp() read past the end of the buffer.
+
+Normally a prop is validated before applying, but that only applies to
+set and inherit paths, not the loading-from-disk path.
+
+Hardening the behavior by calling handler->validate() for non-empty values
+before applying them, the same as the set and inherit paths do. Invalid
+values are skipped with a warning.
+
+This may cause a behavior change: validate also rejects compression on
+inodes that cannot be compressed (NODATACOW or NODATASUM). Such an inode
+with an existing compression xattr, e.g. one set before "chattr +C" on
+an empty file, used to get BTRFS_INODE_COMPRESS applied on load. Now the
+property is skipped with a warning.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Link: https://sashiko.dev/#/bug/linux-c5d0a07b-d18d-495f-96b7-9dadef420b95
+Reviewed-by: Johannes Thumshirn <johannes.thumshirn@wdc.com>
+Signed-off-by: Qu Wenruo <wqu@suse.com>
+Signed-off-by: David Sterba <dsterba@suse.com>
+(cherry picked from commit 9616d86bedb5b74c862e0956ee4941abc278c30c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/btrfs/props.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/fs/btrfs/props.c b/fs/btrfs/props.c
+index adc956432d2f1..5a46b1391d6bc 100644
+--- a/fs/btrfs/props.c
++++ b/fs/btrfs/props.c
+@@ -263,6 +263,21 @@ static void inode_prop_iterator(void *ctx,
+ 	struct btrfs_root *root = BTRFS_I(inode)->root;
+ 	int ret;
+ 
++	/*
++	 * The value comes from disk and is not trustworthy, nor NUL terminated.
++	 * An empty value is valid and just resets the property to defaults.
++	 */
++	if (len > 0) {
++		ret = handler->validate(BTRFS_I(inode), value, len);
++		if (unlikely(ret)) {
++			btrfs_warn(root->fs_info,
++				   "invalid prop %s for ino %llu (root %llu): %d",
++				   handler->xattr_name, btrfs_ino(BTRFS_I(inode)),
++				   btrfs_root_id(root), ret);
++			return;
++		}
++	}
++
+ 	ret = handler->apply(BTRFS_I(inode), value, len);
+ 	if (unlikely(ret))
+ 		btrfs_warn(root->fs_info,
+-- 
+2.47.3
+

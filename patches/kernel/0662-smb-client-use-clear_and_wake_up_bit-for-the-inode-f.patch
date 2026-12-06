@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenwen Liang <zhenwenliang@google.com>
+Date: Sun, 29 Nov 2026 02:46:54 +0000
+Subject: [PATCH 662/672] smb: client: use clear_and_wake_up_bit() for the
+ inode flag bits
+
+cifs_done_oplock_break() clears CIFS_INODE_PENDING_OPLOCK_BREAK with
+clear_bit() and then calls wake_up_bit(). clear_bit() does not return a
+value and is unordered, and wake_up_bit() checks for waiters with a
+lockless waitqueue_active(). The comment on wake_up_bit() requires a full
+barrier after the bit is cleared and before wake_up_bit() is called; the
+comment on waitqueue_active() explains why: without it, the
+waitqueue_active() load can be satisfied before the cleared bit is
+visible. The waiter, wait_on_bit() in cifs_get_writer(), adds itself to
+the wait queue, sets its task state (a full barrier) and then tests the
+bit. The waker can therefore see an empty wait queue while the waiter
+still sees the bit set, and the wakeup is lost. The writer then sleeps in
+TASK_KILLABLE, with no timeout, until it gets a fatal signal or until
+another oplock break completes on the inode.
+
+cifs_get_writer() and cifs_put_writer() clear and wake
+CIFS_INODE_PENDING_WRITERS in the same way, for the wait_on_bit() in
+cifs_oplock_break(). Holding writers_lock does not help there, because
+the waiter does not take it.
+
+Use clear_and_wake_up_bit(), which is clear_bit_unlock(), then
+smp_mb__after_atomic(), then wake_up_bit(). This also makes the clear a
+release operation, which pairs with the acquire semantics of a
+successful wait_on_bit().
+
+A 2024 RFC series converted these three sites in "[PATCH 9/9] Use
+clear_and_wake_up_bit() where appropriate." (link below), but that patch
+was dropped from later versions of the series; this completes the change
+from that RFC that was not merged.
+
+The outcome is allowed by the Linux kernel memory model for a litmus test
+derived from the code, and by the AArch64 and PPC models for a litmus
+test of the same pattern. The fix was checked with herd7 on these litmus
+tests with the barrier added (LKMM, AArch64, PPC models: forbidden).
+
+The problem was found, and this patch prepared, with the help of a
+formal analysis tool we are developing that uses AI assistance; I have
+reviewed the analysis and the patch.
+
+Fixes: c11f1df5003d ("cifs: Wait for writebacks to complete before attempting write.")
+Cc: stable@vger.kernel.org
+Link: https://lore.kernel.org/all/20240819053605.11706-10-neilb@suse.de/
+Signed-off-by: Zhenwen Liang <zhenwenliang@google.com>
+Reviewed-by: Namjae Jeon <linkinjeon@kernel.org>
+Signed-off-by: Paulo Alcantara <pc@manguebit.org>
+(cherry picked from commit f5ed6b20ad03c3de05d90f998401041e5715372d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/smb/client/misc.c | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/fs/smb/client/misc.c b/fs/smb/client/misc.c
+index 494612f8ba84b..4dc2e5b04101f 100644
+--- a/fs/smb/client/misc.c
++++ b/fs/smb/client/misc.c
+@@ -338,8 +338,8 @@ int cifs_get_writer(struct cifsInodeInfo *cinode)
+ 	if (test_bit(CIFS_INODE_PENDING_OPLOCK_BREAK, &cinode->flags)) {
+ 		cinode->writers--;
+ 		if (cinode->writers == 0) {
+-			clear_bit(CIFS_INODE_PENDING_WRITERS, &cinode->flags);
+-			wake_up_bit(&cinode->flags, CIFS_INODE_PENDING_WRITERS);
++			clear_and_wake_up_bit(CIFS_INODE_PENDING_WRITERS,
++					      &cinode->flags);
+ 		}
+ 		spin_unlock(&cinode->writers_lock);
+ 		goto start;
+@@ -353,8 +353,8 @@ void cifs_put_writer(struct cifsInodeInfo *cinode)
+ 	spin_lock(&cinode->writers_lock);
+ 	cinode->writers--;
+ 	if (cinode->writers == 0) {
+-		clear_bit(CIFS_INODE_PENDING_WRITERS, &cinode->flags);
+-		wake_up_bit(&cinode->flags, CIFS_INODE_PENDING_WRITERS);
++		clear_and_wake_up_bit(CIFS_INODE_PENDING_WRITERS,
++				      &cinode->flags);
+ 	}
+ 	spin_unlock(&cinode->writers_lock);
+ }
+@@ -385,8 +385,7 @@ void cifs_queue_oplock_break(struct cifsFileInfo *cfile)
+ 
+ void cifs_done_oplock_break(struct cifsInodeInfo *cinode)
+ {
+-	clear_bit(CIFS_INODE_PENDING_OPLOCK_BREAK, &cinode->flags);
+-	wake_up_bit(&cinode->flags, CIFS_INODE_PENDING_OPLOCK_BREAK);
++	clear_and_wake_up_bit(CIFS_INODE_PENDING_OPLOCK_BREAK, &cinode->flags);
+ }
+ 
+ bool
+-- 
+2.47.3
+

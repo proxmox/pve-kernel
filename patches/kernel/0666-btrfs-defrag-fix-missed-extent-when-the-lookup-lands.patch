@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qu Wenruo <wqu@suse.com>
+Date: Tue, 17 Nov 2026 07:59:04 +1030
+Subject: [PATCH 666/672] btrfs: defrag: fix missed extent when the lookup
+ lands on the next inode
+
+In defrag_get_extent(), if @start is inside the last extent of an inode
+and the next inode's items are in the same leaf, btrfs_search_slot()
+points to the next inode's item.
+
+The code then checks the item at the current slot to decide whether to
+go one slot back, which is never an EXTENT_DATA of our inode in this
+case. So the extent covering @start is skipped and we return NULL.
+
+Fix it by checking the previous item instead, which is the one that can
+cover @start.
+
+Reviewed-by: Filipe Manana <fdmanana@suse.com>
+Signed-off-by: Qu Wenruo <wqu@suse.com>
+Signed-off-by: David Sterba <dsterba@suse.com>
+(cherry picked from commit 4ceb4d457f3e3516b8c5ecf959543419d6f9942e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/btrfs/defrag.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/fs/btrfs/defrag.c b/fs/btrfs/defrag.c
+index d43225771311d..f96618fb2deab 100644
+--- a/fs/btrfs/defrag.c
++++ b/fs/btrfs/defrag.c
+@@ -652,9 +652,15 @@ static struct extent_map *defrag_get_extent(struct btrfs_inode *inode,
+ 	    key.offset == start)
+ 		goto iterate;
+ 
+-	/* We didn't find a perfect match, needs to go one slot back */
++	/*
++	 * We didn't find a perfect match, go one slot back if the previous item
++	 * is an EXTENT_DATA of our inode, as it may cover @start.
++	 *
++	 * Note the item at the current slot can belong to the next inode, in
++	 * which case we still need to check the previous one.
++	 */
+ 	if (path.slots[0] > 0) {
+-		btrfs_item_key_to_cpu(path.nodes[0], &key, path.slots[0]);
++		btrfs_item_key_to_cpu(path.nodes[0], &key, path.slots[0] - 1);
+ 		if (key.objectid == ino && key.type == BTRFS_EXTENT_DATA_KEY)
+ 			path.slots[0]--;
+ 	}
+-- 
+2.47.3
+
