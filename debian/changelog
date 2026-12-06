@@ -1,3 +1,74 @@
+proxmox-kernel-7.0 (7.0.14-33) trixie; urgency=medium
+
+  * KVM, x86: reset local APIC timer metadata on guest reset and INIT to
+    prevent guest-triggered host divide errors, disable the VMX preemption
+    timer on TSC deadline wrap, validate the target CPU before sending
+    posted-IRQ IPIs, fix x86 MMU TLB flushes during yielding unmaps, rmap
+    updates and huge page splits, invalidate guest page-mapping caches on VM
+    teardown, and keep guest FPU XFD state consistent.
+
+  * vhost, block, storage: make busy vhost workers respect cgroup CPU, memory
+    and block throttling limits, reject oversized used-ring batches across
+    both out-of-order and in-order queues, fix live-migration dirty logging
+    for in-order used rings (CVE-2026-143333), validate vhost IOTLB
+    permissions (CVE-2026-143331), fix vhost-scsi event queue bounds, page
+    leaks, PI length accounting and mutex deadlocks (CVE-2026-143298,
+    CVE-2026-143300, CVE-2026-143302, CVE-2026-143334), validate SCSI target
+    REGISTER AND MOVE TransportID lengths (CVE-2026-143373), serialize blk-mq
+    queue teardown and poll cookie checks (CVE-2026-139121, CVE-2026-139126),
+    require NVMe target authentication before property sets (CVE-2026-100100),
+    synchronize DH-CHAP secret removal, bound FDP log reads (CVE-2026-100099),
+    zero reservation report tails, fix NVMe-over-TCP R2T overflow and polled
+    socket teardown crashes, and fix NVMe-FC disconnect use-after-free and
+    NVMe target configfs/passthrough bounds.
+
+  * io_uring: enforce per-task opcode restrictions and BPF filters on blind
+    MSG_RING operations, close a poll wakeup race when enabling rings, and
+    fix cancel link locking, buffer recycling, and network retry accounting.
+
+  * net: restore lockless socket refcount ordering (CVE-2026-99676), fix an
+    IPsec skb extension copy-on-write use-after-free, enforce folio refcount
+    limits when splicing socket buffers, prevent crashes on unreadable TCP
+    urgent bytes and congestion-control divide-by-zero, fix TCP Fast Open and
+    IPv6 request-socket use-after-free bugs (CVE-2026-143150,
+    CVE-2026-143262), enforce SO_LOCK_FILTER on reuseport BPF detach, fix
+    bonding ARP target parameter bounds (CVE-2026-142823), RDS handshake
+    out-of-bounds header walks (CVE-2026-100051), TAP socket teardown
+    locking, NAPI timer cleanup, TLS plaintext cloning, IPv6 nexthop route
+    checks, xfrm migration and teardown lifetimes, and NFS-over-RDMA
+    disconnect serialization (CVE-2026-143156).
+
+  * netfilter, bridge, NIC drivers: fix bridge conntrack invalid-frame
+    handling, synproxy timestamp and packet filtering, nf_tables dormant
+    transitions, bridge multicast rollback and MRP port teardown ordering
+    (CVE-2026-143270), Open vSwitch transport checksum writes, VLAN
+    promiscuous reference leaks, i40e, ice and bnxt XDP/XSK buffer handling
+    (CVE-2026-139103, CVE-2026-143228, CVE-2026-143229, CVE-2026-143230),
+    bnxt_re SRQ max_sge validation (CVE-2026-143448), and an mlx5e TC
+    double-free (CVE-2026-143258).
+
+  * fs: validate virtiofs FUSE responses and fixed-output lengths
+    (CVE-2026-100046), validate pipe buffer folio state in FUSE moves
+    (CVE-2026-142899), harden XFS pNFS write layouts and LAYOUTCOMMIT
+    (CVE-2026-99679, CVE-2026-99680) and shared extent swaps, prevent ksmbd
+    file publication after tree disconnect (CVE-2026-99792), use a counter
+    for SMB3 encryption nonces, fix SMB2 client reconnect references and SID
+    handling (CVE-2026-143042, CVE-2026-143046), and fix btrfs snapshot
+    anon_dev races, on-disk property validation, defrag lookups and direct-IO
+    partial write returns.
+
+  * BPF, perf, cgroup, mm, core: destroy BPF inode storage after an RCU grace
+    period, prevent reopening BPF token inodes, fix BPF cpumap/devmap XDP
+    lifetimes (CVE-2026-139293, CVE-2026-139326), syncookie header length
+    checks, cpumask tail bits and module-load probe attachment races, harden
+    buildid ELF parsing, reject i915 relocation writes to read-only userptr
+    buffers, require kernel perf permission for PERF_EVENT_IOC_SET_FILTER,
+    and fix cgroup fractional input parsing, ordered workqueue cancellation,
+    kvfree_rcu work queueing, msync length overflow handling, userfaultfd
+    write-protection range validation, and memcg ID leaks on failed creation.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sun, 06 Dec 2026 11:55:00 +0100
+
 proxmox-kernel-7.0 (7.0.14-32) trixie; urgency=medium
 
   * config: disable kexec handover (KHO) by default
