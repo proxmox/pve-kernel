@@ -10,6 +10,10 @@ my $imagedir = "/boot";
 
 my $version = "@@KVNAME@@";
 
+# Do not touch shared artifacts if the kernel image is still present (e.g. when
+# replacing the unsigned package with the signed one or purging it afterwards).
+exit 0 if -e "$imagedir/vmlinuz-$version";
+
 if (-d "/etc/kernel/postrm.d") {
   print STDERR "Examining /etc/kernel/postrm.d.\n";
   system (
