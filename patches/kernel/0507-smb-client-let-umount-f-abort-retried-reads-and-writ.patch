@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Paulo Alcantara <pc@manguebit.org>
+Date: Wed, 28 Oct 2026 23:06:28 -0300
+Subject: [PATCH] smb: client: let umount -f abort retried reads and writes
+
+umount -f only wakes up tasks waiting on the server's queues.  Reads and
+writes being retried - forever on hard mounts - keep going, so with the
+server gone the unmount still hangs in sync_filesystem() waiting for
+their writeback.  NFS kills outstanding RPCs on umount -f instead.
+
+Count umount -f attempts per superblock and have each read and write
+request remember the count it started with.  Fail with -EIO, rather than
+retry, reissue, issue or wait for credits, any subrequest of a request
+that predates a umount -f once it is a retry or the server or share is
+disconnected; a kworker doing writeback can't be signalled out of the
+credit wait otherwise.  First attempts on a connected server still go
+ahead, and requests started later aren't aborted (but see below), so
+I/O on a healthy server keeps working if the unmount then fails with
+-EBUSY or only detaches one of several mounts.
+
+retry_count is not bumped yet when netfs_retry_write_stream() calls
+prepare_write() for the first retry, so don't rely on it alone to tell a
+reissue from a first attempt: treat a subrequest as a retry when it
+already carries an xid (it has been prepared before) in
+prepare_write()/prepare_read(), or when its replay flag is set in
+cifs_io_aborted(), and abort it when the mount is going away even if the
+connection still looks healthy.
+
+Requests created after umount -f - writeback kicked off by the background
+flusher, an oplock break or sync_filesystem() during the final teardown -
+snapshot the already bumped count and would otherwise retry forever on a
+hard mount, hanging cifs_kill_sb().  Once a superblock that saw a umount
+-f reaches cifs_kill_sb() the mount is going away for good, so flag it and
+stop retrying I/O on it too; one that never saw a umount -f still
+flushes as before.
+
+A sync(2) or syncfs() waiting under s_umount for writeback started after
+umount -f would still keep the unmount from reaching cifs_kill_sb(), so
+also stop retrying such I/O while s_umount is contended.  After a failed
+umount -f, that also stops reads and writes retrying while a remount,
+freeze or new mount of the same superblock waits on s_umount.
+
+Fixes: 2c1238a7477a ("cifs: make retry logic in read/write path consistent with other paths")
+Signed-off-by: Paulo Alcantara <pc@manguebit.org>
+Cc: stable@vger.kernel.org
+(cherry picked from commit adeb82ac455582eac1894d1ca1b0aba110a65cc3)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/smb/client/cifs_fs_sb.h |  2 ++
+ fs/smb/client/cifsfs.c     | 10 +++++++
+ fs/smb/client/cifsglob.h   |  1 +
+ fs/smb/client/cifsproto.h  |  2 ++
+ fs/smb/client/file.c       | 55 ++++++++++++++++++++++++++++++++++++++
+ fs/smb/client/smb2pdu.c    | 16 +++--------
+ 6 files changed, 74 insertions(+), 12 deletions(-)
+
+diff --git a/fs/smb/client/cifs_fs_sb.h b/fs/smb/client/cifs_fs_sb.h
+index d6494e1d93ccf..b322718d91990 100644
+--- a/fs/smb/client/cifs_fs_sb.h
++++ b/fs/smb/client/cifs_fs_sb.h
+@@ -57,6 +57,7 @@ struct cifs_sb_info {
+ 	atomic_t active;
+ 	atomic_t mnt_cifs_flags;
+ 	atomic_t outstanding_rreq;	/* nr of rreqs not yet fully deinitialized */
++	atomic_t umount_aborts;		/* nr of umount -f attempts */
+ 	struct delayed_work prune_tlinks;
+ 	struct rcu_head rcu;
+ 
+@@ -68,6 +69,7 @@ struct cifs_sb_info {
+ 	 * (cifs_autodisable_serverino) in order to match new mounts.
+ 	 */
+ 	bool mnt_cifs_serverino_autodisabled;
++	bool exiting;			/* umount -f committed: stop retries */
+ 	/*
+ 	 * Available once the mount has completed.
+ 	 */
+diff --git a/fs/smb/client/cifsfs.c b/fs/smb/client/cifsfs.c
+index a577328f50a64..6eca931add99d 100644
+--- a/fs/smb/client/cifsfs.c
++++ b/fs/smb/client/cifsfs.c
+@@ -330,6 +330,15 @@ static void cifs_kill_sb(struct super_block *sb)
+ {
+ 	struct cifs_sb_info *cifs_sb = CIFS_SB(sb);
+ 
++	/*
++	 * Reaching here after a umount -f means the mount is going away for
++	 * good, so stop retrying I/O that can no longer complete (e.g.
++	 * writeback to a server that is gone) rather than looping forever on
++	 * a hard mount and hanging the teardown below.
++	 */
++	if (atomic_read(&cifs_sb->umount_aborts))
++		WRITE_ONCE(cifs_sb->exiting, true);
++
+ 	/*
+ 	 * We need to release all dentries for the cached directories
+ 	 * and close all deferred file handles before we kill the sb.
+@@ -867,6 +876,7 @@ static void cifs_umount_begin(struct super_block *sb)
+ 	if (cifs_sb == NULL)
+ 		return;
+ 
++	atomic_inc(&cifs_sb->umount_aborts);
+ 	tcon = cifs_sb_master_tcon(cifs_sb);
+ 
+ 	spin_lock(&cifs_tcp_ses_lock);
+diff --git a/fs/smb/client/cifsglob.h b/fs/smb/client/cifsglob.h
+index aa98cae2eec38..148b5530b00c3 100644
+--- a/fs/smb/client/cifsglob.h
++++ b/fs/smb/client/cifsglob.h
+@@ -1488,6 +1488,7 @@ struct cifs_io_request {
+ 	struct netfs_io_request		rreq;
+ 	struct cifsFileInfo		*cfile;
+ 	pid_t				pid;
++	int				umount_aborts;
+ };
+ 
+ /* asynchronous read support */
+diff --git a/fs/smb/client/cifsproto.h b/fs/smb/client/cifsproto.h
+index 40d8ce5cbefc5..e7915a7caab14 100644
+--- a/fs/smb/client/cifsproto.h
++++ b/fs/smb/client/cifsproto.h
+@@ -137,6 +137,8 @@ bool is_size_safe_to_change(struct cifsInodeInfo *cifsInode, __u64 end_of_file,
+ 			    bool from_readdir);
+ void cifs_write_subrequest_terminated(struct cifs_io_subrequest *wdata,
+ 				      ssize_t result);
++bool cifs_io_stopped(struct cifs_io_subrequest *subreq);
++bool cifs_io_should_replay(struct cifs_io_subrequest *subreq);
+ struct cifsFileInfo *find_writable_file(struct cifsInodeInfo *cifs_inode,
+ 					int flags);
+ int __cifs_get_writable_file(struct cifsInodeInfo *cifs_inode,
+diff --git a/fs/smb/client/file.c b/fs/smb/client/file.c
+index ffda97f94347f..d43bf2afbcb21 100644
+--- a/fs/smb/client/file.c
++++ b/fs/smb/client/file.c
+@@ -40,6 +40,40 @@
+ 
+ static int cifs_reopen_file(struct cifsFileInfo *cfile, bool can_flush);
+ 
++bool cifs_io_stopped(struct cifs_io_subrequest *subreq)
++{
++	struct super_block *sb = subreq->rreq->inode->i_sb;
++	struct cifs_sb_info *cifs_sb = CIFS_SB(sb);
++	int aborts;
++
++	if (cifs_forced_shutdown(cifs_sb) || READ_ONCE(cifs_sb->exiting))
++		return true;
++	aborts = atomic_read(&cifs_sb->umount_aborts);
++	if (aborts != subreq->req->umount_aborts)
++		return true;
++	return aborts && rwsem_is_contended(&sb->s_umount);
++}
++
++bool cifs_io_should_replay(struct cifs_io_subrequest *subreq)
++{
++	struct cifs_tcon *tcon = tlink_tcon(subreq->req->cfile->tlink);
++
++	if (cifs_io_stopped(subreq))
++		return false;
++	return smb2_should_replay(tcon, &subreq->retries, &subreq->cur_sleep);
++}
++
++static bool cifs_io_aborted(struct cifs_io_subrequest *subreq)
++{
++	struct cifs_tcon *tcon = tlink_tcon(subreq->req->cfile->tlink);
++
++	if (!cifs_io_stopped(subreq))
++		return false;
++	return subreq->subreq.retry_count || subreq->replay ||
++	       READ_ONCE(subreq->server->tcpStatus) == CifsNeedReconnect ||
++	       tcon->need_reconnect;
++}
++
+ /*
+  * Prepare a subrequest to upload to the server.  We need to allocate credits
+  * so that we know the maximum amount of data that we can include in it.
+@@ -53,6 +87,7 @@ static void cifs_prepare_write(struct netfs_io_subrequest *subreq)
+ 	struct TCP_Server_Info *server;
+ 	struct cifsFileInfo *open_file = req->cfile;
+ 	struct cifs_sb_info *cifs_sb = CIFS_SB(wdata->rreq->inode->i_sb);
++	bool reprepared = wdata->have_xid;
+ 	size_t wsize = req->rreq.wsize;
+ 	int rc;
+ 
+@@ -64,6 +99,12 @@ static void cifs_prepare_write(struct netfs_io_subrequest *subreq)
+ 	server = cifs_pick_channel(tlink_tcon(open_file->tlink)->ses);
+ 	wdata->server = server;
+ 
++	if (cifs_io_aborted(wdata) ||
++	    (reprepared && cifs_io_stopped(wdata))) {
++		subreq->error = -EIO;
++		return netfs_prepare_write_failed(subreq);
++	}
++
+ 	if (cifs_sb->ctx->wsize == 0)
+ 		cifs_negotiate_wsize(server, cifs_sb->ctx,
+ 				     tlink_tcon(req->cfile->tlink));
+@@ -121,6 +162,10 @@ static void cifs_issue_write(struct netfs_io_subrequest *subreq)
+ 		goto fail;
+ 	}
+ 
++	rc = -EIO;
++	if (cifs_io_aborted(wdata))
++		goto fail;
++
+ 	rc = adjust_credits(wdata->server, wdata, cifs_trace_rw_credits_issue_write_adjust);
+ 	if (rc)
+ 		goto fail;
+@@ -160,6 +205,7 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
+ 	struct cifs_io_request *req = container_of(subreq->rreq, struct cifs_io_request, rreq);
+ 	struct TCP_Server_Info *server;
+ 	struct cifs_sb_info *cifs_sb = CIFS_SB(rreq->inode->i_sb);
++	bool reprepared = rdata->have_xid;
+ 	size_t size;
+ 	int rc = 0;
+ 
+@@ -171,6 +217,10 @@ static int cifs_prepare_read(struct netfs_io_subrequest *subreq)
+ 	server = cifs_pick_channel(tlink_tcon(req->cfile->tlink)->ses);
+ 	rdata->server = server;
+ 
++	if (cifs_io_aborted(rdata) ||
++	    (reprepared && cifs_io_stopped(rdata)))
++		return -EIO;
++
+ 	if (cifs_sb->ctx->rsize == 0)
+ 		cifs_negotiate_rsize(server, cifs_sb->ctx,
+ 				     tlink_tcon(req->cfile->tlink));
+@@ -221,6 +271,10 @@ static void cifs_issue_read(struct netfs_io_subrequest *subreq)
+ 		 __func__, rreq->debug_id, subreq->debug_index, rreq->mapping,
+ 		 subreq->transferred, subreq->len);
+ 
++	rc = -EIO;
++	if (cifs_io_aborted(rdata))
++		goto failed;
++
+ 	rc = adjust_credits(server, rdata, cifs_trace_rw_credits_issue_read_adjust);
+ 	if (rc)
+ 		goto failed;
+@@ -279,6 +333,7 @@ static int cifs_init_request(struct netfs_io_request *rreq, struct file *file)
+ 	rreq->rsize = cifs_sb->ctx->rsize;
+ 	rreq->wsize = cifs_sb->ctx->wsize;
+ 	req->pid = current->tgid; // Ummm...  This may be a workqueue
++	req->umount_aborts = atomic_read(&cifs_sb->umount_aborts);
+ 
+ 	if (file) {
+ 		open_file = file->private_data;
+diff --git a/fs/smb/client/smb2pdu.c b/fs/smb/client/smb2pdu.c
+index 14108cae6a440..fdae6378c1ea7 100644
+--- a/fs/smb/client/smb2pdu.c
++++ b/fs/smb/client/smb2pdu.c
+@@ -4813,9 +4813,7 @@ smb2_readv_callback(struct TCP_Server_Info *server, struct mid_q_entry *mid)
+ 
+ 	/* see if we need to retry */
+ 	if (is_replayable_error(rdata->result) &&
+-	    smb2_should_replay(tcon,
+-			       &rdata->retries,
+-			       &rdata->cur_sleep))
++	    cifs_io_should_replay(rdata))
+ 		rdata->replay = true;
+ 
+ 	trace_smb3_rw_credits(rreq_debug_id, subreq_debug_index, rdata->credits.value,
+@@ -4924,9 +4922,7 @@ smb2_async_readv(struct cifs_io_subrequest *rdata)
+ out:
+ 	/* if the send error is retryable, let netfs know about it */
+ 	if (is_replayable_error(rc) &&
+-	    smb2_should_replay(tcon,
+-			       &rdata->retries,
+-			       &rdata->cur_sleep)) {
++	    cifs_io_should_replay(rdata)) {
+ 		rdata->replay = true;
+ 		trace_netfs_sreq(&rdata->subreq, netfs_sreq_trace_io_retry_needed);
+ 		__set_bit(NETFS_SREQ_NEED_RETRY, &rdata->subreq.flags);
+@@ -5172,9 +5168,7 @@ smb2_writev_callback(struct TCP_Server_Info *server, struct mid_q_entry *mid)
+ 
+ 	/* see if we need to retry */
+ 	if (is_replayable_error(wdata->result) &&
+-	    smb2_should_replay(tcon,
+-			       &wdata->retries,
+-			       &wdata->cur_sleep))
++	    cifs_io_should_replay(wdata))
+ 		wdata->replay = true;
+ 
+ 	cifs_write_subrequest_terminated(wdata, result ?: written);
+@@ -5348,9 +5342,7 @@ smb2_async_writev(struct cifs_io_subrequest *wdata)
+ out:
+ 	/* if the send error is retryable, let netfs know about it */
+ 	if (is_replayable_error(rc) &&
+-	    smb2_should_replay(tcon,
+-			       &wdata->retries,
+-			       &wdata->cur_sleep)) {
++	    cifs_io_should_replay(wdata)) {
+ 		wdata->replay = true;
+ 		trace_netfs_sreq(&wdata->subreq, netfs_sreq_trace_io_retry_needed);
+ 		__set_bit(NETFS_SREQ_NEED_RETRY, &wdata->subreq.flags);
+-- 
+2.47.3
+

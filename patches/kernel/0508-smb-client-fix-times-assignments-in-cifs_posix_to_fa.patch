@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: koraynilay <koray.fra@gmail.com>
+Date: Mon, 16 Nov 2026 16:45:26 +0100
+Subject: [PATCH] smb: client: fix times assignments in cifs_posix_to_fattr()
+
+Currently cifs_posix_to_fattr() wrongly sets SMB's CreationTime to
+fattr->cf_ctime.
+
+Fix this by setting fattr->cf_createtime to SMB's CreationTime and
+fattr->cf_ctime to SMB's ChangeTime, matching the behaviour of
+__dir_info_to_fattr().
+
+This patch also fixes a few related issues reported by sashiko on
+another patch (see Sashiko Link tag).
+
+Reproducers for these bugs, with /tmp as the local filesystem folder
+exported as [test] in ksmbd.conf and /mnt as the smb folder mounted with
+mount -t cifs:
+
+  mount -t cifs //127.0.0.1/test /mnt -o username=ciao,password=c,posix
+
+Issue 1: ctime clobbered by CreationTime during readdir
+
+  mkdir -p /mnt/dir
+  touch /mnt/dir/file
+  sleep 4
+  chmod 644 /mnt/dir/file
+  stat -c "ctime and btime before readdir: %Z %W" /mnt/dir/file
+  ls -lc /mnt/dir > /dev/null
+  stat -c "ctime and btime after readdir:  %Z %W" /mnt/dir/file
+  stat -c "ctime and btime on disk:        %Z %W" /tmp/dir/file
+
+output before the fix, notice how ctime is the same as btime after the
+readdir, while it's 4 seconds ahead (because of the sleep 4) before the
+readdir (on disk timestamps are not touched):
+
+  ctime and btime before readdir: 1794842068 1794842064
+  ctime and btime after readdir:  1794842064 1794842064
+
+  ctime and btime on disk:        1794842068 1794842064
+
+output after the fix:
+
+  ctime and btime before readdir: 1794842908 1794842904
+  ctime and btime after readdir:  1794842908 1794842904
+
+  ctime and btime on disk:        1794842908 1794842904
+
+Issue 2: btime and ptime wiped out by readdir
+
+[ no reproducer as it only happens after the linked patch series is
+  applied, since it needs cifs_i->createtime = fattr->cf_createtime in
+  cifs_fattr_to_inode() ]
+
+Issue 3: in-memory inode aliasing (flock bypass on hardlink via readdir)
+
+  mkdir -p /mnt/dir1 /mnt/dir2
+  echo "test" > /mnt/dir1/h1
+  ln /mnt/dir1/h1 /mnt/dir2/h2
+  exec 3< /mnt/dir1/h1
+  flock -x -n 3 # get exclusive lock
+  ls /mnt/dir2 > /dev/null
+  exec 4< /mnt/dir2/h2
+  flock -x -n 4
+  if [ $? -eq 0 ];then
+  	echo "acquired: duplicate in-memory inode"
+  else
+  	echo "blocked: same inode"
+  fi
+
+output before the fix:
+
+  acquired: duplicate in-memory inode
+
+output after the fix:
+
+  blocked: same inode
+
+Fixes: 3d519bd1269f ("cifs: plumb smb2 POSIX dir enumeration")
+Cc: stable@vger.kernel.org
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Link: https://sashiko.dev/#/patchset/20261115180343.576773-1-koray.fra%40gmail.com?part=10
+Link: https://lore.kernel.org/all/20261115180343.576773-11-koray.fra@gmail.com/
+Assisted-by: Gemini:3.8-flash-high antigravity-cli-1.5.7
+Signed-off-by: koraynilay <koray.fra@gmail.com>
+Reviewed-by: Namjae Jeon <linkinjeon@kernel.org>
+Signed-off-by: Paulo Alcantara <pc@manguebit.org>
+(cherry picked from commit 8b456f136a76a29fee8d36934740cb7f7fb5c837)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/smb/client/readdir.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/fs/smb/client/readdir.c b/fs/smb/client/readdir.c
+index c7ebf1fce2549..6b20c13530f4d 100644
+--- a/fs/smb/client/readdir.c
++++ b/fs/smb/client/readdir.c
+@@ -254,9 +254,10 @@ cifs_posix_to_fattr(struct cifs_fattr *fattr, struct smb2_posix_info *info,
+ 	fattr->cf_bytes = le64_to_cpu(info->AllocationSize);
+ 	fattr->cf_eof = le64_to_cpu(info->EndOfFile);
+ 
++	fattr->cf_createtime = le64_to_cpu(info->CreationTime);
+ 	fattr->cf_atime = cifs_NTtimeToUnix(info->LastAccessTime);
+ 	fattr->cf_mtime = cifs_NTtimeToUnix(info->LastWriteTime);
+-	fattr->cf_ctime = cifs_NTtimeToUnix(info->CreationTime);
++	fattr->cf_ctime = cifs_NTtimeToUnix(info->ChangeTime);
+ 
+ 	fattr->cf_nlink = le32_to_cpu(info->HardLinks);
+ 	fattr->cf_cifsattrs = le32_to_cpu(info->DosAttributes);
+-- 
+2.47.3
+
