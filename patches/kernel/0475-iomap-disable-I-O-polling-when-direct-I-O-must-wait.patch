@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fengnan Chang <changfengnan@bytedance.com>
+Date: Tue, 1 Dec 2026 03:49:22 +0000
+Subject: [PATCH] iomap: disable I/O polling when direct I/O must wait
+
+With IOMAP_DIO_FORCE_WAIT, __iomap_dio_rw() waits for the bios of an
+asynchronous kiocb in the submission path. That wait does not poll, and
+the caller, such as io_uring, cannot poll before __iomap_dio_rw()
+returns.
+
+Such writes usually do not poll, because a mapping that needs
+completion work clears IOCB_HIPRI. But IOCB_HIPRI is only cleared once
+that mapping is reached, and a bio for an earlier mapping may already
+have been submitted as polled.
+
+For example, an ext4 unaligned write that covers a written block
+followed by an unwritten block needs sub-block zeroing, so ext4 passes
+IOMAP_DIO_FORCE_WAIT. The bio for the written block is submitted as
+polled, and the task then waits for it without polling. On a poll
+queue the write stalls until the request times out; NVMe then reaps
+the completion from its timeout handler, after 30 seconds by default.
+
+Like synchronous kiocbs, do not poll the bios if the caller will wait
+for them: clear IOCB_HIPRI before submitting any bio.
+
+Reproduced with an io_uring IOPOLL write of 4 KiB at offset 2 KiB to
+such an ext4 file on a null_blk device with poll queues: the write
+failed with -ETIMEDOUT after the request timeout. With this change it
+completes and reads back correctly.
+
+Fixes: 9650b453a3d4 ("block: ignore RWF_HIPRI hint for sync dio")
+Signed-off-by: Fengnan Chang <changfengnan@bytedance.com>
+Link: https://patch.msgid.link/20261201034922.203226-1-changfengnan@bytedance.com
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit a302736c8c0a9311280ee6b354eb10776bf68f2d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/iomap/direct-io.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/fs/iomap/direct-io.c b/fs/iomap/direct-io.c
+index bbf0e39e81bf7..62d268c7ce873 100644
+--- a/fs/iomap/direct-io.c
++++ b/fs/iomap/direct-io.c
+@@ -706,6 +706,9 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
+ 	dio->submit.iter = iter;
+ 	dio->submit.waiter = current;
+ 
++	if (wait_for_completion)
++		iocb->ki_flags &= ~IOCB_HIPRI;
++
+ 	if (iocb->ki_flags & IOCB_NOWAIT)
+ 		iomi.flags |= IOMAP_NOWAIT;
+ 
+-- 
+2.47.3
+

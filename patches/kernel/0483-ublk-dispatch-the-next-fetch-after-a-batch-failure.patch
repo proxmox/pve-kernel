@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Sun, 15 Nov 2026 00:33:52 +0800
+Subject: [PATCH] ublk: dispatch the next fetch after a batch failure
+
+When a batch fetch fails, for example because its provided-buffer group
+is empty, ublk_batch_dispatch() removes the failed fetch and returns.
+Pending I/O tags stay in evts_fifo even if another fetch with usable
+buffers is already queued. With no new I/O or fetch submission to select
+it, that fetch and the outstanding block requests cannot make progress.
+
+Claim the next queued fetch under evts_lock before completing and freeing
+the failed one, then schedule its dispatch in the proper task context.
+Marking it active before dropping the lock also prevents cancellation
+from taking it before its task work is queued.
+
+Fixes: a4d883755399 ("ublk: add UBLK_U_IO_FETCH_IO_CMDS for batch I/O processing")
+Cc: stable@vger.kernel.org
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Reviewed-by: Ming Lei <tom.leiming@gmail.com>
+Link: https://patch.msgid.link/20261115003352168cE_tyVxSyZV124AM31htL@zte.com.cn
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+(cherry picked from commit a6f37fb3f5747bb7cca5cd6630dfeea4435022a1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/block/ublk_drv.c | 25 ++++++++++++++++---------
+ 1 file changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/block/ublk_drv.c b/drivers/block/ublk_drv.c
+index 510592f079b00..93dfe0ef9ec43 100644
+--- a/drivers/block/ublk_drv.c
++++ b/drivers/block/ublk_drv.c
+@@ -739,23 +739,27 @@ static void __ublk_release_fcmd(struct ublk_queue *ubq)
+ 	WRITE_ONCE(ubq->active_fcmd, NULL);
+ }
+ 
+-/*
+- * Nothing can move on, so clear ->active_fcmd, and the caller should stop
+- * dispatching
+- */
+-static void ublk_batch_deinit_fetch_buf(struct ublk_queue *ubq,
+-					const struct ublk_batch_io_data *data,
+-					struct ublk_batch_fetch_cmd *fcmd,
+-					int res)
++static struct ublk_batch_fetch_cmd *__ublk_acquire_fcmd(struct ublk_queue *ubq);
++
++/* Remove the failed fetch and claim the next one before dropping its reference. */
++static struct ublk_batch_fetch_cmd *
++ublk_batch_deinit_fetch_buf(struct ublk_queue *ubq,
++			    const struct ublk_batch_io_data *data,
++			    struct ublk_batch_fetch_cmd *fcmd,
++			    int res)
+ {
++	struct ublk_batch_fetch_cmd *next_fcmd;
++
+ 	spin_lock(&ubq->evts_lock);
+ 	list_del_init(&fcmd->node);
+ 	WARN_ON_ONCE(fcmd != ubq->active_fcmd);
+ 	__ublk_release_fcmd(ubq);
++	next_fcmd = __ublk_acquire_fcmd(ubq);
+ 	spin_unlock(&ubq->evts_lock);
+ 
+ 	io_uring_cmd_done(fcmd->cmd, res, data->issue_flags);
+ 	ublk_batch_free_fcmd(fcmd);
++	return next_fcmd;
+ }
+ 
+ static int ublk_batch_fetch_post_cqe(struct ublk_batch_fetch_cmd *fcmd,
+@@ -1967,7 +1971,10 @@ ublk_batch_dispatch(struct ublk_queue *ubq,
+ 	}
+ 
+ 	if (ret < 0) {
+-		ublk_batch_deinit_fetch_buf(ubq, data, fcmd, ret);
++		new_fcmd = ublk_batch_deinit_fetch_buf(ubq, data, fcmd, ret);
++		if (new_fcmd)
++			io_uring_cmd_complete_in_task(new_fcmd->cmd,
++						      ublk_batch_tw_cb);
+ 		return;
+ 	}
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Filipe Manana <fdmanana@suse.com>
+Date: Fri, 13 Nov 2026 17:10:54 +0000
+Subject: [PATCH] btrfs: abort transaction on failure to update inode after
+ hole punching
+
+If we fail to update the inode we simply release the transaction and don't
+abort the transaction. This means the transaction can get committed and we
+will not persist important updates to the inode item such as nbytes (which
+gets reduced after punching holes) and the timestamps. Fix this by adding
+the missing abort.
+
+Link: https://sashiko.dev/#/bug/linux-d8b4cb7a-8dfe-454f-9b19-a67af28b81bd
+Fixes: 2aaa66558172 ("Btrfs: add hole punching")
+Reviewed-by: Qu Wenruo <wqu@suse.com>
+Signed-off-by: Filipe Manana <fdmanana@suse.com>
+Signed-off-by: David Sterba <dsterba@suse.com>
+(cherry picked from commit 6cd72166183bfc290fd853470232020c4b807aa2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/btrfs/file.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/fs/btrfs/file.c b/fs/btrfs/file.c
+index 38eee8a232256..443c6f36e0ceb 100644
+--- a/fs/btrfs/file.c
++++ b/fs/btrfs/file.c
+@@ -2739,7 +2739,10 @@ static int btrfs_punch_hole(struct file *file, loff_t offset, loff_t len)
+ 	inode_inc_iversion(inode);
+ 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+ 	ret = btrfs_update_inode(trans, BTRFS_I(inode));
+-	updated_inode = true;
++	if (ret)
++		btrfs_abort_transaction(trans, ret);
++	else
++		updated_inode = true;
+ 	btrfs_end_transaction(trans);
+ 	btrfs_btree_balance_dirty(fs_info);
+ out:
+@@ -2765,6 +2768,8 @@ static int btrfs_punch_hole(struct file *file, loff_t offset, loff_t len)
+ 			int ret2;
+ 
+ 			ret = btrfs_update_inode(trans, BTRFS_I(inode));
++			if (ret)
++				btrfs_abort_transaction(trans, ret);
+ 			ret2 = btrfs_end_transaction(trans);
+ 			if (!ret)
+ 				ret = ret2;
+-- 
+2.47.3
+

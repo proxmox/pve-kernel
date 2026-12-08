@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hengyu Liang <hengyul@cs.unc.edu>
+Date: Thu, 12 Nov 2026 05:20:18 -0500
+Subject: [PATCH] xfs: fix f_bfree underflow in statfs()
+
+commit f0b9e58eee233547e5d77e467ccee89d7a59dd63 upstream.
+
+Commit dd324cb79e54 ("xfs: refactor xfs_fs_statfs") made
+xfs_statfs_data() limit f_bfree with max(0LL, ...) instead of
+max_t(int64_t, 0, ...).
+
+However, the value is an unsigned difference, so max() never picks 0.
+As of now, when the free block counter is below the count of
+unavailable blocks, statfs() reports f_bfree and f_bavail close to 2^64
+instead of 0, and df prints negative sizes.
+
+A similar issue happened before and was fixed by commit 237aac4624aa
+("xfs: ensure f_bfree returned by statfs() is non-negative"). Perhaps
+the refactored code needs that fix as well.
+
+The issue can be reproduced on a new 2 GiB filesystem mounted on /mnt:
+
+    for i in $(seq 3000); do head -c 65536 /dev/zero > /mnt/s$i; done
+    dd if=/dev/zero of=/mnt/big bs=1M
+    xfs_io -x -c 'resblks 100000000' /mnt
+    for i in $(seq 1 2 3000); do rm /mnt/s$i; done
+    sync
+    df -h /mnt
+
+Before commit dd324cb79e54 ("xfs: refactor xfs_fs_statfs"), the result
+is:
+
+    Filesystem      Size  Used Avail Use% Mounted on
+    /dev/vda        2.0G  2.0G     0 100% /mnt
+
+After that commit, the result is:
+
+    Filesystem      Size  Used Avail Use% Mounted on
+    /dev/vda        2.0G  -64Z  -24K 100% /mnt
+
+This patch will compare the difference as a signed value again.
+
+Fixes: dd324cb79e54 ("xfs: refactor xfs_fs_statfs")
+Cc: stable@vger.kernel.org # v6.14
+Signed-off-by: Hengyu Liang <hengyul@cs.unc.edu>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Carlos Maiolino <cem@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 477ce7768df315166d1b90cc0f4cb4e46ea9bcf9)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/xfs/xfs_super.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/xfs/xfs_super.c b/fs/xfs/xfs_super.c
+index f8de44443e81c..14c7bddcc5d15 100644
+--- a/fs/xfs/xfs_super.c
++++ b/fs/xfs/xfs_super.c
+@@ -866,7 +866,7 @@ xfs_statfs_data(
+ 		xfs_sum_freecounter(mp, XC_FREE_BLOCKS);
+ 
+ 	/* make sure st->f_bfree does not underflow */
+-	st->f_bfree = max(0LL,
++	st->f_bfree = max_t(int64_t, 0,
+ 		fdblocks - xfs_freecounter_unavailable(mp, XC_FREE_BLOCKS));
+ 
+ 	/*
+-- 
+2.47.3
+

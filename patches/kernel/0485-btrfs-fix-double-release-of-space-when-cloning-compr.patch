@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Filipe Manana <fdmanana@suse.com>
+Date: Thu, 12 Nov 2026 20:25:30 +0000
+Subject: [PATCH] btrfs: fix double release of space when cloning compressed
+ inline extent
+
+In copy_inline_to_page(), if we fail to decompress the inline extent, we
+jump to the out_unlock label and release the reserved data and metadata
+space with a call to btrfs_delalloc_release_space(). However we leave the
+range in the inode's io_tree marked as delalloc, which was set by
+btrfs_reset_extent_delalloc(), and that means when someone later clears
+the delalloc range, using EXTENT_DO_ACCOUNTING (like
+btrfs_reset_extent_delalloc() does), it will release again the space.
+
+This does not happen for uncompressed inline extents, because after the
+call to btrfs_reset_extent_delalloc() we can't get any other errors.
+
+Link: https://sashiko.dev/#/bug/linux-52478dd4-bd10-48de-baba-a527b38b64aa
+Fixes: 05a5a7621ce6 ("Btrfs: implement full reflink support for inline extents")
+Reviewed-by: Qu Wenruo <wqu@suse.com>
+Signed-off-by: Filipe Manana <fdmanana@suse.com>
+Signed-off-by: David Sterba <dsterba@suse.com>
+(cherry picked from commit ee020b5f0eb81a86533a16dcaafcee2b97a0f74d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/btrfs/reflink.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/fs/btrfs/reflink.c b/fs/btrfs/reflink.c
+index 059bf06e40ba5..a39dfe67593bc 100644
+--- a/fs/btrfs/reflink.c
++++ b/fs/btrfs/reflink.c
+@@ -118,8 +118,21 @@ static int copy_inline_to_page(struct btrfs_inode *inode,
+ 		ret = btrfs_decompress(comp_type, data_start, folio,
+ 				       offset_in_folio(folio, file_offset),
+ 				       inline_size, datal);
+-		if (ret)
++		if (ret) {
++			/*
++			 * btrfs_reset_extent_delalloc() set the range as
++			 * delalloc, so clear it, otherwise we will free the
++			 * reserved data and metadata space twice, once below by
++			 * btrfs_delalloc_release_space() and once again when
++			 * someone else clears the delalloc range with
++			 * EXTENT_DO_ACCOUNTING (like
++			 * btrfs_reset_extent_delalloc() does).
++			 */
++			btrfs_clear_extent_bit(&inode->io_tree, file_offset,
++					       range_end, EXTENT_DELALLOC |
++					       EXTENT_DELALLOC_NEW, NULL);
+ 			goto out_unlock;
++		}
+ 		flush_dcache_folio(folio);
+ 	}
+ 
+-- 
+2.47.3
+

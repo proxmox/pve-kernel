@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hengyu Liang <hengyul@cs.unc.edu>
+Date: Thu, 12 Nov 2026 12:48:05 -0500
+Subject: [PATCH] bdev: do not report a statx block size below the block size
+
+Commit 425fbcd62d2e ("bdev: use bdev_io_min() for statx block size")
+made stat() report the minimum I/O size of a block device as
+st_blksize, so that devices with a large minimum I/O size get large
+enough I/O. Commit 777d0961ff95 ("fs: move the bdex_statx call to
+vfs_getattr_nosec") did the same for fstat().
+
+However, the minimum I/O size of most disks is 512 bytes, and
+st_blksize was 4096 for them before. As of now, programs that size
+their buffer by st_blksize, such as stdio, write to these disks 512
+bytes at a time. Each write that covers only part of a block makes the
+kernel read the block from the disk first.
+
+The issue can be reproduced on a disk with 512-byte sectors with:
+
+    stat -c %o /dev/vda
+
+Before commit 425fbcd62d2e ("bdev: use bdev_io_min() for statx block
+size"), the result is:
+
+    4096
+
+After that commit, the result is:
+
+    512
+
+This patch will report the block size of the block device when it is
+larger than the minimum I/O size.
+
+Fixes: 425fbcd62d2e ("bdev: use bdev_io_min() for statx block size")
+Signed-off-by: Hengyu Liang <hengyul@cs.unc.edu>
+Link: https://patch.msgid.link/20261112174805.1200379-1-hengyul@cs.unc.edu
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit e7efca27aa9d143ab5b0aa11cd78d30e99347b55)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ block/bdev.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/block/bdev.c b/block/bdev.c
+index 56e1d5cbdc90e..58136fad4e4b7 100644
+--- a/block/bdev.c
++++ b/block/bdev.c
+@@ -1378,7 +1378,11 @@ void bdev_statx(const struct path *path, struct kstat *stat, u32 request_mask)
+ 			0);
+ 	}
+ 
+-	stat->blksize = bdev_io_min(bdev);
++	/*
++	 * A buffered write that covers only part of a block has to read the
++	 * block first, so do not report less than the block size.
++	 */
++	stat->blksize = max(bdev_io_min(bdev), block_size(bdev));
+ 
+ 	blkdev_put_no_open(bdev);
+ }
+-- 
+2.47.3
+

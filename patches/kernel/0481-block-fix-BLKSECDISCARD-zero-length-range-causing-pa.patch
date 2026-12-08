@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zizhi Wo <wozizhi@huawei.com>
+Date: Mon, 2 Nov 2026 16:04:20 +0800
+Subject: [PATCH] block: fix BLKSECDISCARD zero-length range causing page cache
+ invalidation
+
+Commit 697ba0b6ec4a ("block: fix integer overflow in BLKSECDISCARD") fixed
+the start+len overflow via check_add_overflow() but did not handle the
+start=0, len=0 case. There, start + len = 0, so end = 0 passes all checks,
+and truncate_bdev_range()->truncate_inode_pages_range() is then called with
+lend=UINT64_MAX, whitch is the "truncate to the end of file" sentinel, so
+the entire page cache is invalidated.
+
+Fix this by replacing the validation with blk_validate_byte_range(), which
+already rejects a zero-length range and is what BLKDISCARD uses. This also
+switches the alignment check from a hardcoded 512 to
+bdev_logical_block_size().
+
+Fixes: 0bd1ed4860d0 ("block: pass inclusive 'lend' parameter to truncate_inode_pages_range")
+Signed-off-by: Zizhi Wo <wozizhi@huawei.com>
+Reviewed-by: Yu Kuai <yukuai@fygo.io>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Reviewed-by: Bart Van Assche <bvanassche@acm.org>
+Link: https://patch.msgid.link/20261102080420.3774409-1-wozizhi@huaweicloud.com
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+(cherry picked from commit aea1c2ec03b399434ff1bafbb2f0d5076f74ce03)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ block/ioctl.c | 13 +++++--------
+ 1 file changed, 5 insertions(+), 8 deletions(-)
+
+diff --git a/block/ioctl.c b/block/ioctl.c
+index ba60ae6b7e58c..f67fa24b4155e 100644
+--- a/block/ioctl.c
++++ b/block/ioctl.c
+@@ -183,8 +183,7 @@ static int blk_ioctl_discard(struct block_device *bdev, blk_mode_t mode,
+ static int blk_ioctl_secure_erase(struct block_device *bdev, blk_mode_t mode,
+ 		void __user *argp)
+ {
+-	uint64_t start, len, end;
+-	uint64_t range[2];
++	uint64_t range[2], start, len;
+ 	int err;
+ 
+ 	if (!(mode & BLK_OPEN_WRITE))
+@@ -196,15 +195,13 @@ static int blk_ioctl_secure_erase(struct block_device *bdev, blk_mode_t mode,
+ 
+ 	start = range[0];
+ 	len = range[1];
+-	if ((start & 511) || (len & 511))
+-		return -EINVAL;
+-	if (check_add_overflow(start, len, &end) ||
+-	    end > bdev_nr_bytes(bdev))
+-		return -EINVAL;
++	err = blk_validate_byte_range(bdev, start, len);
++	if (err)
++		return err;
+ 
+ 	inode_lock(bdev->bd_mapping->host);
+ 	filemap_invalidate_lock(bdev->bd_mapping);
+-	err = truncate_bdev_range(bdev, mode, start, end - 1);
++	err = truncate_bdev_range(bdev, mode, start, start + len - 1);
+ 	if (!err)
+ 		err = blkdev_issue_secure_erase(bdev, start >> 9, len >> 9,
+ 						GFP_KERNEL);
+-- 
+2.47.3
+
