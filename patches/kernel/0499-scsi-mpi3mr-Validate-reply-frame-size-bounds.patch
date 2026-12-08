@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Milan P. Gandhi" <mgandhi@redhat.com>
+Date: Thu, 5 Nov 2026 17:54:01 +0530
+Subject: [PATCH] scsi: mpi3mr: Validate reply frame size bounds
+
+Firmware provides reply_frame_size in dwords, which the driver multiplies
+by 4 to compute facts.reply_sz (u16). If the reported size exceeds U16_MAX
+/ 4, the multiplication overflows u16 before assignment, causing
+under-allocated DMA reply buffers.
+
+Furthermore, several paths assume a minimal reply frame size:
+
+ - logdata_entry_sz calculations underflow or hit zero when reply_sz <= 20
+   bytes, leading to zero-size allocations and divide-by-zero crashes.
+
+ - Unsolicited status descriptors and fixed replies (such as struct
+   mpi3_iounit_control_reply, 64 bytes) require at least 16 dwords.
+
+Validate reply_frame_size in mpi3mr_issue_iocfacts() to ensure it is within
+[16, U16_MAX / 4] dwords before processing facts data.
+
+Fixes: 824a156633df ("scsi: mpi3mr: Base driver code")
+Cc: stable@vger.kernel.org
+Signed-off-by: Milan P. Gandhi <mgandhi@redhat.com>
+Link: https://patch.msgid.link/20261105122401.266559-1-mgandhi@redhat.com
+Signed-off-by: Martin K. Petersen (Oracle) <mkp@kernel.org>
+(cherry picked from commit e550f2b2b4aab4c5f12db89d04d8978ce4ed7b4e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/scsi/mpi3mr/mpi3mr.h    |  1 +
+ drivers/scsi/mpi3mr/mpi3mr_fw.c | 18 ++++++++++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/drivers/scsi/mpi3mr/mpi3mr.h b/drivers/scsi/mpi3mr/mpi3mr.h
+index 6e962092577dc..7ec89edf1b5a8 100644
+--- a/drivers/scsi/mpi3mr/mpi3mr.h
++++ b/drivers/scsi/mpi3mr/mpi3mr.h
+@@ -83,6 +83,7 @@ extern atomic64_t event_counter;
+ #define MPI3MR_ADMIN_REPLY_Q_SIZE	(8 * MPI3MR_PAGE_SIZE_4K)
+ #define MPI3MR_ADMIN_REQ_FRAME_SZ	128
+ #define MPI3MR_ADMIN_REPLY_FRAME_SZ	16
++#define MPI3MR_MIN_REPLY_FRAME_SZ_DWORDS	16	/* 64 bytes */
+ 
+ /* Operational queue management definitions */
+ #define MPI3MR_OP_REQ_Q_QD		512
+diff --git a/drivers/scsi/mpi3mr/mpi3mr_fw.c b/drivers/scsi/mpi3mr/mpi3mr_fw.c
+index 33a33f6bc3605..32eddf99988e2 100644
+--- a/drivers/scsi/mpi3mr/mpi3mr_fw.c
++++ b/drivers/scsi/mpi3mr/mpi3mr_fw.c
+@@ -3124,6 +3124,7 @@ static int mpi3mr_issue_iocfacts(struct mpi3mr_ioc *mrioc,
+ 	struct mpi3_ioc_facts_data *facts_data)
+ {
+ 	struct mpi3_ioc_facts_request iocfacts_req;
++	u16 reply_frame_size;
+ 	void *data = NULL;
+ 	dma_addr_t data_dma;
+ 	u32 data_len = sizeof(*facts_data);
+@@ -3181,6 +3182,23 @@ static int mpi3mr_issue_iocfacts(struct mpi3mr_ioc *mrioc,
+ 		goto out_unlock;
+ 	}
+ 	memcpy(facts_data, (u8 *)data, data_len);
++
++	reply_frame_size = le16_to_cpu(facts_data->reply_frame_size);
++	/*
++	 * Validate reply_frame_size:
++	 * - Must be at least 16 dwords (64 bytes) to accommodate fixed reply
++	 *   structures and avoid underflow/divide-by-zero in logdata sizing.
++	 * - Must not exceed U16_MAX / 4 to prevent integer overflow.
++	 */
++	if (reply_frame_size < MPI3MR_MIN_REPLY_FRAME_SZ_DWORDS ||
++	    reply_frame_size > (U16_MAX / 4)) {
++		ioc_err(mrioc, "Invalid reply_frame_size %u (must be %u..%u dwords)\n",
++			reply_frame_size, MPI3MR_MIN_REPLY_FRAME_SZ_DWORDS,
++			(unsigned int)(U16_MAX / 4));
++		retval = -EINVAL;
++		goto out_unlock;
++	}
++
+ 	mpi3mr_process_factsdata(mrioc, facts_data);
+ out_unlock:
+ 	mrioc->init_cmds.state = MPI3MR_CMD_NOTUSED;
+-- 
+2.47.3
+

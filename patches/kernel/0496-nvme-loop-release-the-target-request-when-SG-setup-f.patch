@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Sat, 14 Nov 2026 02:02:47 +0800
+Subject: [PATCH] nvme-loop: release the target request when SG setup fails
+
+nvme_loop_queue_rq() calls nvmet_req_init(), which takes a reference on
+the submission queue percpu ref, pins the namespace and, for a
+reservation-enabled namespace, takes a per-controller PR reference.  If
+sg_alloc_table_chained() then fails under memory pressure, the function
+returns BLK_STS_RESOURCE without calling nvmet_req_uninit().  blk-mq
+retries the same request and nvmet_req_init() overwrites req->ns and
+req->pc_ref, leaking the queue, namespace and PR references taken by the
+failed attempt each time this happens.
+
+Release the request before returning BLK_STS_RESOURCE.
+
+Fixes: 3a85a5de29ea ("nvme-loop: add a NVMe loopback host driver")
+Cc: stable@vger.kernel.org
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+(cherry picked from commit f2937481c28033e10e8a29b8742a767e73c696df)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/loop.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/nvme/target/loop.c b/drivers/nvme/target/loop.c
+index 4b3f4f11928d4..c2b9220c14ac2 100644
+--- a/drivers/nvme/target/loop.c
++++ b/drivers/nvme/target/loop.c
+@@ -159,6 +159,7 @@ static blk_status_t nvme_loop_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 				blk_rq_nr_phys_segments(req),
+ 				iod->sg_table.sgl, NVME_INLINE_SG_CNT)) {
+ 			nvme_cleanup_cmd(req);
++			nvmet_req_uninit(&iod->req);
+ 			return BLK_STS_RESOURCE;
+ 		}
+ 
+-- 
+2.47.3
+

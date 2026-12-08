@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Changyul Lee <lcy8047@gmail.com>
+Date: Mon, 9 Nov 2026 11:06:51 -0500
+Subject: [PATCH] scsi: ch: Remove the minor from ch_index_idr after
+ device_destroy()
+
+ch_remove() removes the minor from ch_index_idr before device_destroy()
+removes the "sch<N>" device. A changer probed in between can get the same
+minor, and its device_create() fails:
+
+  sysfs: cannot create duplicate filename '/class/scsi_changer/sch0'
+  ...
+  ch 1:0:0:0: ch0: device_create failed
+
+The new changer is then not attached.
+
+Replace the IDR entry with NULL instead, so that ch_open() still fails with
+-ENXIO for the changer being removed, and remove the minor after
+device_destroy().
+
+Fixes: da707c54c342 ("[SCSI] ch: fix device minor number management bug")
+Signed-off-by: Changyul Lee <lcy8047@gmail.com>
+Reviewed-by: Laurence Oberman <loberman@redhat.com>
+Link: https://patch.msgid.link/20261109160651.986356-1-lcy8047@gmail.com
+Signed-off-by: Martin K. Petersen (Oracle) <mkp@kernel.org>
+(cherry picked from commit 9f9e0b1e5399045982788a954d3461de894e40c7)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/scsi/ch.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/scsi/ch.c b/drivers/scsi/ch.c
+index c36539c83ed1a..53b0ece5692e0 100644
+--- a/drivers/scsi/ch.c
++++ b/drivers/scsi/ch.c
+@@ -961,11 +961,15 @@ static void ch_remove(struct scsi_device *sd)
+ 	scsi_changer *ch = dev_get_drvdata(dev);
+ 
+ 	spin_lock(&ch_index_lock);
+-	idr_remove(&ch_index_idr, ch->minor);
++	idr_replace(&ch_index_idr, NULL, ch->minor);
+ 	dev_set_drvdata(dev, NULL);
+ 	spin_unlock(&ch_index_lock);
+ 
+ 	device_destroy(&ch_sysfs_class, MKDEV(SCSI_CHANGER_MAJOR, ch->minor));
++
++	spin_lock(&ch_index_lock);
++	idr_remove(&ch_index_idr, ch->minor);
++	spin_unlock(&ch_index_lock);
+ 	scsi_device_put(ch->device);
+ 	kref_put(&ch->ref, ch_destroy);
+ }
+-- 
+2.47.3
+

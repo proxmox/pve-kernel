@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Sat, 14 Nov 2026 02:02:55 +0800
+Subject: [PATCH] nvmet-fc: reject duplicate queue IDs on Create Connection
+
+nvmet_fc_alloc_target_queue() stores the new queue with
+
+	WARN_ON(assoc->queues[qid]);
+	assoc->queues[qid] = queue;
+
+The queue ID comes straight from the Create Connection LS and is only
+checked against NVMET_NR_QUEUES.  A remote initiator can send a second
+Create Connection for a queue ID that already exists, or send queue ID 0
+which was already created as the admin queue by Create Association.  The
+WARN fires and the old pointer is overwritten: the old queue's base
+reference is never put, so its workqueue, nvmet_sq and nvmet_cq are
+never released.  For the admin queue this also leaves the controller
+reference unreachable from nvmet_fc_delete_target_assoc(), so the
+controller and its subsystem reference leak permanently.
+
+Publish the queue with cmpxchg() and destroy the newly created queue if
+the slot is already taken, returning the normal queue allocation error
+to the initiator.  This keeps the existing error path and makes both
+duplicate and admin queue IDs fail cleanly.
+
+Fixes: c53432030d86 ("nvme-fabrics: Add target support for FC transport")
+Cc: stable@vger.kernel.org
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+(cherry picked from commit 153eac284ebf68be74993643e9b2fe2f9b2b1d88)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/fc.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/nvme/target/fc.c b/drivers/nvme/target/fc.c
+index 5cbe3f43fe288..daa5fecf8c844 100644
+--- a/drivers/nvme/target/fc.c
++++ b/drivers/nvme/target/fc.c
+@@ -818,8 +818,17 @@ nvmet_fc_alloc_target_queue(struct nvmet_fc_tgt_assoc *assoc,
+ 	if (ret)
+ 		goto out_fail_iodlist;
+ 
+-	WARN_ON(assoc->queues[qid]);
+-	assoc->queues[qid] = queue;
++	/*
++	 * Publish the queue only if the slot is still free.  A Create
++	 * Connection may arrive twice for the same queue ID, or with the
++	 * admin queue ID that was created by Create Association; replacing
++	 * the old pointer would leak that queue and its controller
++	 * reference forever.
++	 */
++	if (cmpxchg(&assoc->queues[qid], NULL, queue)) {
++		nvmet_sq_destroy(&queue->nvme_sq);
++		goto out_fail_iodlist;
++	}
+ 
+ 	return queue;
+ 
+-- 
+2.47.3
+

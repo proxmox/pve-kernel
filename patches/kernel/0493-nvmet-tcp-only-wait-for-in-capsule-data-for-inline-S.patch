@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Sat, 14 Nov 2026 02:02:49 +0800
+Subject: [PATCH] nvmet-tcp: only wait for in-capsule data for inline SGLs
+
+nvmet-tcp decides whether to wait for in-capsule data using only the
+write direction and SGL length.  A write using a transport SGL can fit
+within inline_data_size without carrying any in-capsule data.  The
+response path then withholds its R2T, leaving the command stuck.
+
+If request initialization fails, the same length-only test both
+withholds the error response and attempts to drain inline data that
+will never arrive.  This can also consume the following PDU as data
+or a digest.
+
+Require an offset data-block SGL in both checks.  Share a helper that
+only uses command and port fields, as the completion callback can run
+before nvmet_req_init() has finished.
+
+Fixes: bdaf13279192 ("nvmet-tcp: fix a segmentation fault during io parsing error")
+Fixes: 872d26a391da ("nvmet-tcp: add NVMe over TCP target driver")
+Cc: stable@vger.kernel.org
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+(cherry picked from commit 9dac3b1aa2a99e126a5504b7f5bc781c8b2771e0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/tcp.c | 42 +++++++++++++++++++++++++++------------
+ 1 file changed, 29 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/nvme/target/tcp.c b/drivers/nvme/target/tcp.c
+index 7baa363716ea5..0bd6c6fda7dfe 100644
+--- a/drivers/nvme/target/tcp.c
++++ b/drivers/nvme/target/tcp.c
+@@ -268,6 +268,30 @@ static inline bool nvmet_tcp_has_inline_data(struct nvmet_tcp_cmd *cmd)
+ 		!cmd->rbytes_done;
+ }
+ 
++/*
++ * Check whether the SGL of @cmd carries in-capsule data that the host
++ * will send right after the command PDU.  Only the offset form of the
++ * data block descriptor is in-capsule; a regular transport SGL is
++ * fetched through an R2T instead.
++ */
++static inline bool nvmet_tcp_sgl_is_inline(struct nvmet_tcp_cmd *cmd)
++{
++	struct nvme_sgl_desc *sgl = &cmd->req.cmd->common.dptr.sgl;
++	u32 len = le32_to_cpu(sgl->length);
++
++	if (sgl->type != ((NVME_SGL_FMT_DATA_DESC << 4) |
++			  NVME_SGL_FMT_OFFSET))
++		return false;
++
++	if (!nvme_is_write(cmd->req.cmd))
++		return false;
++
++	if (!len)
++		return false;
++
++	return len <= cmd->req.port->inline_data_size;
++}
++
+ static inline struct nvmet_tcp_cmd *
+ nvmet_tcp_get_cmd(struct nvmet_tcp_queue *queue)
+ {
+@@ -635,25 +659,19 @@ static void nvmet_tcp_queue_response(struct nvmet_req *req)
+ 	struct nvmet_tcp_queue	*queue = cmd->queue;
+ 	enum nvmet_tcp_recv_state queue_state;
+ 	struct nvmet_tcp_cmd *queue_cmd;
+-	struct nvme_sgl_desc *sgl;
+-	u32 len;
+ 
+ 	/* Pairs with store_release in nvmet_prepare_receive_pdu() */
+ 	queue_state = smp_load_acquire(&queue->rcv_state);
+ 	queue_cmd = READ_ONCE(queue->cmd);
+ 
+ 	if (unlikely(cmd == queue_cmd)) {
+-		sgl = &cmd->req.cmd->common.dptr.sgl;
+-		len = le32_to_cpu(sgl->length);
+-
+ 		/*
+-		 * Wait for inline data before processing the response.
+-		 * Avoid using helpers, this might happen before
+-		 * nvmet_req_init is completed.
++		 * Wait for in-capsule data before processing the response.
++		 * This can happen before nvmet_req_init() has completed, so
++		 * only look at the SGL descriptor itself.
+ 		 */
+ 		if (queue_state == NVMET_TCP_RECV_PDU &&
+-		    len && len <= cmd->req.port->inline_data_size &&
+-		    nvme_is_write(cmd->req.cmd))
++		    nvmet_tcp_sgl_is_inline(cmd))
+ 			return;
+ 	}
+ 
+@@ -992,7 +1010,6 @@ static int nvmet_tcp_handle_icreq(struct nvmet_tcp_queue *queue)
+ static int nvmet_tcp_handle_req_failure(struct nvmet_tcp_queue *queue,
+ 		struct nvmet_tcp_cmd *cmd, struct nvmet_req *req)
+ {
+-	size_t data_len = le32_to_cpu(req->cmd->common.dptr.sgl.length);
+ 	int ret;
+ 
+ 	/*
+@@ -1002,8 +1019,7 @@ static int nvmet_tcp_handle_req_failure(struct nvmet_tcp_queue *queue,
+ 	 * otherwise we will need to prepare a buffer and receive the
+ 	 * stale data before continuing forward.
+ 	 */
+-	if (!nvme_is_write(cmd->req.cmd) || !data_len ||
+-	    data_len > cmd->req.port->inline_data_size) {
++	if (!nvmet_tcp_sgl_is_inline(cmd)) {
+ 		nvmet_prepare_receive_pdu(queue);
+ 		return 0;
+ 	}
+-- 
+2.47.3
+

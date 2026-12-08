@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shao Mingyin <shao.mingyin@zte.com.cn>
+Date: Thu, 12 Nov 2026 22:01:05 +0800
+Subject: [PATCH] nvmet: handle short reads and writes in the file backend
+
+When the file backend falls back to its bvec mempool, large requests
+are submitted in synchronous chunks.  A short completion advances the
+file position by the full chunk length and is eventually overwritten
+with the total request length.  The target reports success for an
+incomplete write or returns unread buffer contents as valid data.
+
+The common completion path has another short-I/O case: a zero-byte
+return, such as a read at EOF after the backing file is truncated, is
+passed to errno_to_nvme_status() and becomes success.
+
+Stop at any incomplete chunk and convert nonnegative short completions
+to -EIO in both paths.  Preserve negative errors and full completions.
+
+Fixes: d5eff33ee6f8 ("nvmet: add simple file backed ns support")
+Fixes: c6aa3542e010 ("nvmet: add error log support for file backend")
+Cc: stable@vger.kernel.org
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Shao Mingyin <shao.mingyin@zte.com.cn>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+(cherry picked from commit 1738de07a79b9abdcffe03571c442033b80e7fed)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/io-cmd-file.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/nvme/target/io-cmd-file.c b/drivers/nvme/target/io-cmd-file.c
+index d70d4ccf089c8..3098b902f5198 100644
+--- a/drivers/nvme/target/io-cmd-file.c
++++ b/drivers/nvme/target/io-cmd-file.c
+@@ -113,7 +113,7 @@ static void nvmet_file_io_done(struct kiocb *iocb, long ret)
+ 	}
+ 
+ 	if (unlikely(ret != req->transfer_len))
+-		status = errno_to_nvme_status(req, ret);
++		status = errno_to_nvme_status(req, ret < 0 ? ret : -EIO);
+ 	nvmet_req_complete(req, status);
+ }
+ 
+@@ -164,8 +164,11 @@ static bool nvmet_file_execute_io(struct nvmet_req *req, int ki_flags)
+ 		if (unlikely(is_sync) &&
+ 		    (nr_bvec - 1 == 0 || bv_cnt == NVMET_MAX_MPOOL_BVEC)) {
+ 			ret = nvmet_file_submit_bvec(req, pos, bv_cnt, len, 0);
+-			if (ret < 0)
++			if (ret != len) {
++				if (ret >= 0)
++					ret = -EIO;
+ 				goto complete;
++			}
+ 
+ 			pos += len;
+ 			bv_cnt = 0;
+-- 
+2.47.3
+

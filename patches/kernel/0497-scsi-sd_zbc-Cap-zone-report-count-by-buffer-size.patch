@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Boyan Liu <yymhvert@gmail.com>
+Date: Wed, 28 Oct 2026 14:16:51 +0800
+Subject: [PATCH] scsi: sd_zbc: Cap zone report count by buffer size
+
+sd_zbc_report_zones() limits descriptor parsing to the requested zone
+count and the device-reported ZONE LIST LENGTH, but not to the number of
+descriptors that fit in the allocated report buffer. A malicious or
+malfunctioning device can report an oversized length and cause
+out-of-bounds reads while the descriptors are parsed:
+
+    BUG: KASAN: slab-out-of-bounds in sd_zbc_report_zones (drivers/scsi/sd_zbc.c:256)
+    Read of size 8 at addr ffff88802c8d2610 by task kworker/u8:2/37
+    Call Trace:
+     sd_zbc_report_zones (drivers/scsi/sd_zbc.c:256)
+     blk_revalidate_disk_zones (block/blk-zoned.c:2354)
+     sd_zbc_revalidate_zones (drivers/scsi/sd_zbc.c:566)
+     sd_revalidate_disk (drivers/scsi/sd.c:3898)
+     sd_probe (drivers/scsi/sd.c:4101)
+
+Cap the descriptor count with min3() over the remaining requested zones,
+the device-reported count, and max_in_buf derived from buflen. This
+matches nvme_ns_report_zones() and preserves iteration over reports that
+require multiple commands. Use shared constants for the REPORT ZONES
+header and zone descriptor sizes.
+
+[mkp: define constants]
+
+Fixes: d41003513e61 ("block: rework zone reporting")
+Cc: stable@vger.kernel.org
+Reported-by: co+4a4f9998e2b4b490@bugs.sh
+Signed-off-by: Boyan Liu <yymhvert@gmail.com>
+Link: https://patch.msgid.link/20261028061651.110435-1-yymhvert@gmail.com
+Signed-off-by: Martin K. Petersen (Oracle) <mkp@kernel.org>
+(cherry picked from commit 612293fb469c81408829e6325bae25725968986f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/scsi/sd_zbc.c     | 9 +++++++--
+ include/scsi/scsi_proto.h | 3 +++
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/scsi/sd_zbc.c b/drivers/scsi/sd_zbc.c
+index 456beaf2e7690..fac861d91a7a4 100644
+--- a/drivers/scsi/sd_zbc.c
++++ b/drivers/scsi/sd_zbc.c
+@@ -222,7 +222,7 @@ int sd_zbc_report_zones(struct gendisk *disk, sector_t sector,
+ {
+ 	struct scsi_disk *sdkp = scsi_disk(disk);
+ 	sector_t lba = sectors_to_logical(sdkp->device, sector);
+-	unsigned int nr, i;
++	unsigned int nr, i, max_in_buf;
+ 	unsigned char *buf;
+ 	u64 zone_length, start_lba;
+ 	size_t offset, buflen = 0;
+@@ -241,13 +241,18 @@ int sd_zbc_report_zones(struct gendisk *disk, sector_t sector,
+ 	if (!buf)
+ 		return -ENOMEM;
+ 
++	max_in_buf = (buflen - ZBC_REPORT_ZONES_HEADER_SIZE) /
++		ZBC_ZONE_DESCRIPTOR_SIZE;
++
+ 	while (zone_idx < nr_zones && lba < sdkp->capacity) {
+ 		ret = sd_zbc_do_report_zones(sdkp, buf, buflen, lba, true);
+ 		if (ret)
+ 			goto out;
+ 
+ 		offset = 0;
+-		nr = min(nr_zones, get_unaligned_be32(&buf[0]) / 64);
++		nr = min3(nr_zones - zone_idx,
++			  get_unaligned_be32(&buf[0]) / ZBC_ZONE_DESCRIPTOR_SIZE,
++			  max_in_buf);
+ 		if (!nr)
+ 			break;
+ 
+diff --git a/include/scsi/scsi_proto.h b/include/scsi/scsi_proto.h
+index f64385cde5b93..209e947cb23fb 100644
+--- a/include/scsi/scsi_proto.h
++++ b/include/scsi/scsi_proto.h
+@@ -385,6 +385,9 @@ enum zbc_zone_reporting_options {
+ 
+ #define ZBC_REPORT_ZONE_PARTIAL 0x80
+ 
++#define ZBC_REPORT_ZONES_HEADER_SIZE	64
++#define ZBC_ZONE_DESCRIPTOR_SIZE	64
++
+ /* Zone types of REPORT ZONES zone descriptors */
+ enum zbc_zone_type {
+ 	ZBC_ZONE_TYPE_CONV		= 0x1,
+-- 
+2.47.3
+
