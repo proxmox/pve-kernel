@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:32 +0000
+Subject: [PATCH] bpf: Clear family and port of a short address for cgroup
+ sockaddr hooks
+
+recvmsg() from a unix socket that has no name leaves the buffer of the
+address as it is, and that is on the stack of the kernel. The program
+reads user_family and user_port whatever the length is.
+bpf_sock_addr_set_sun_path() sends the family to user space.
+
+Clear the bytes from the length up to 4. Write AF_UNIX next to the path
+in the kfunc.
+
+Fixes: 859051dd165e ("bpf: Implement cgroup sockaddr hooks for unix sockets")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-42-alexei.starovoitov@gmail.com
+(cherry picked from commit 2abc088aae543fa97350df8b2dd5eedf622e380d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/cgroup.c | 4 ++++
+ net/core/filter.c   | 1 +
+ 2 files changed, 5 insertions(+)
+
+diff --git a/kernel/bpf/cgroup.c b/kernel/bpf/cgroup.c
+index 030dc2a822a76..0fc50048c3893 100644
+--- a/kernel/bpf/cgroup.c
++++ b/kernel/bpf/cgroup.c
+@@ -1757,6 +1757,10 @@ int __cgroup_bpf_run_filter_sock_addr(struct sock *sk,
+ 		ctx.uaddrlen = 0;
+ 	} else {
+ 		ctx.uaddrlen = *uaddrlen;
++		/* Programs read the family and the port also of a short address. */
++		if (ctx.uaddrlen < offsetofend(struct sockaddr_in, sin_port))
++			memset((void *)uaddr + ctx.uaddrlen, 0,
++			       offsetofend(struct sockaddr_in, sin_port) - ctx.uaddrlen);
+ 	}
+ 
+ 	cgrp = sock_cgroup_ptr(&sk->sk_cgrp_data);
+diff --git a/net/core/filter.c b/net/core/filter.c
+index ac57a78a669b2..fc27154b2f86e 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -12275,6 +12275,7 @@ __bpf_kfunc int bpf_sock_addr_set_sun_path(struct bpf_sock_addr_kern *sa_kern,
+ 		return -EINVAL;
+ 
+ 	un = (struct sockaddr_un *)sa_kern->uaddr;
++	un->sun_family = AF_UNIX;
+ 	memcpy(un->sun_path, sun_path, sun_path__sz);
+ 	sa_kern->uaddrlen = offsetof(struct sockaddr_un, sun_path) + sun_path__sz;
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:22 +0000
+Subject: [PATCH] bpf: Require CAP_PERFMON to read pinned maps with special
+ fields
+
+A read of a pinned map prints values as they are in memory. bpf_timer,
+bpf_wq, bpf_list_head and bpf_rb_root are arrays of u64 for BTF and have
+addresses. Refuse open() of the file. BPF_OBJ_GET works as before.
+
+Fixes: b00628b1c7d5 ("bpf: Introduce bpf timers.")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-32-alexei.starovoitov@gmail.com
+(cherry picked from commit 398557b30b9cd673a762d284c714b5c6b2769fbe)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/inode.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/kernel/bpf/inode.c b/kernel/bpf/inode.c
+index 188c774a469ca..bb6a117be66c7 100644
+--- a/kernel/bpf/inode.c
++++ b/kernel/bpf/inode.c
+@@ -275,6 +275,11 @@ static int bpffs_map_open(struct inode *inode, struct file *file)
+ 	struct seq_file *m;
+ 	int err;
+ 
++	/* Special fields are printed as they are. Most have addresses. */
++	if (btf_record_has_field(map->record, ~(BPF_SPIN_LOCK | BPF_RES_SPIN_LOCK)) &&
++	    !perfmon_capable())
++		return -EPERM;
++
+ 	iter = map_iter_alloc(map);
+ 	if (!iter)
+ 		return -ENOMEM;
+-- 
+2.47.3
+

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:20 +0000
+Subject: [PATCH] bpf: Require CAP_PERFMON for dumps of xlated insns
+
+The verifier puts addresses of the kernel to insns: for ksyms, inlined
+helpers and hidden arguments. The dump of xlated insns hides the ones of
+maps and calls only, the others look like constants by then. Give no
+dump, as for a blinded program, to who has no CAP_PERFMON and can't read
+kallsyms.
+
+Fixes: 2c78ee898d8f ("bpf: Implement CAP_BPF")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-30-alexei.starovoitov@gmail.com
+(cherry picked from commit b8aa487429d46a72881933c026a6ca2a8e72d6d2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/syscall.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+index b7b72764367e8..ec8f9d5ec6491 100644
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -5144,7 +5144,8 @@ static int bpf_prog_get_info_by_fd(struct file *file,
+ 		struct bpf_insn *insns_sanitized;
+ 		bool fault;
+ 
+-		if (!prog->blinded || bpf_dump_raw_ok(file->f_cred)) {
++		/* The verifier puts addresses to ld_imm64 and mov insns */
++		if (bpf_dump_raw_ok(file->f_cred) || (!prog->blinded && perfmon_capable())) {
+ 			insns_sanitized = bpf_insn_prepare_dump(prog, file->f_cred);
+ 			if (!insns_sanitized)
+ 				return -ENOMEM;
+-- 
+2.47.3
+

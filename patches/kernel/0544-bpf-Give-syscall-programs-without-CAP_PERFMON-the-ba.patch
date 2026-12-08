@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:16 +0000
+Subject: [PATCH] bpf: Give syscall programs without CAP_PERFMON the base
+ helpers only
+
+A syscall program needs CAP_BPF only, and it gets all helpers of tracing
+programs. These don't ask for CAP_PERFMON, the load of a tracing program
+does.
+
+The helpers for loader programs take current for the loader. It's
+another task in a callback. bpf_kallsyms_lookup_name() answers in a
+callback of bpf_wq, as a kworker has all capabilities. bpf_sys_close()
+in a task work closes a file of any process.
+
+Give the program the base helpers. It loses bpf_perf_event_output() too.
+Loader programs are not affected, bpf_sys_bpf() needs CAP_PERFMON
+already.
+
+Fixes: 79a7f8bdb159 ("bpf: Introduce bpf_sys_bpf() helper and program type.")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-26-alexei.starovoitov@gmail.com
+(cherry picked from commit 2ff55b023f637d61a56a893b0a3eb534acfb2ffd)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/syscall.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+index ec8f9d5ec6491..a691ab7c1b465 100644
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -6572,10 +6572,12 @@ static const struct bpf_func_proto bpf_kallsyms_lookup_name_proto = {
+ static const struct bpf_func_proto *
+ syscall_prog_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
+ {
++	if (!bpf_token_capable(prog->aux->token, CAP_PERFMON))
++		return bpf_base_func_proto(func_id, prog);
++
+ 	switch (func_id) {
+ 	case BPF_FUNC_sys_bpf:
+-		return !bpf_token_capable(prog->aux->token, CAP_PERFMON)
+-		       ? NULL : &bpf_sys_bpf_proto;
++		return &bpf_sys_bpf_proto;
+ 	case BPF_FUNC_btf_find_by_name_kind:
+ 		return &bpf_btf_find_by_name_kind_proto;
+ 	case BPF_FUNC_sys_close:
+-- 
+2.47.3
+

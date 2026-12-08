@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:28:55 +0000
+Subject: [PATCH] bpf: Do not allow bpf_d_path() by an id of another BTF
+
+For a program that is attached to a program attach_btf_id is an id in
+the BTF of the target. bpf_d_path_allowed() looks for it in a list of
+kernel functions, it can match by chance. Do not look at the list when
+there is a target program.
+
+Fixes: 6e22ab9da793 ("bpf: Add d_path helper")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-5-alexei.starovoitov@gmail.com
+(cherry picked from commit 1139c7d8ffcd941d4860a75ef37eb1ffd15b4f87)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/bpf_trace.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/kernel/trace/bpf_trace.c b/kernel/trace/bpf_trace.c
+index 47163596edbb4..d328b6d4b7177 100644
+--- a/kernel/trace/bpf_trace.c
++++ b/kernel/trace/bpf_trace.c
+@@ -948,6 +948,10 @@ BTF_SET_END(btf_allowlist_d_path)
+ 
+ static bool bpf_d_path_allowed(const struct bpf_prog *prog)
+ {
++	/* attach_btf_id is a function of the target program */
++	if (prog->aux->dst_prog)
++		return false;
++
+ 	if (prog->type == BPF_PROG_TYPE_TRACING &&
+ 	    prog->expected_attach_type == BPF_TRACE_ITER)
+ 		return true;
+-- 
+2.47.3
+

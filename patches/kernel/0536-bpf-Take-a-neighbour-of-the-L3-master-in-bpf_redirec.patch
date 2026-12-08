@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:33 +0000
+Subject: [PATCH] bpf: Take a neighbour of the L3 master in
+ bpf_redirect_neigh()
+
+bpf_redirect_neigh() takes the neighbour from the route, the skb gets
+the device that the program has named. They are not always the same for
+IPv4, and the queue of a neighbour is purged with its own device only.
+
+When a L3 master was named take a neighbour of that device, as IPv6
+does. Its driver drops the header and routes the packet, one entry does
+for all.
+
+Fixes: ba452c9e996d ("bpf: Fix bpf_redirect_neigh helper api to support supplying nexthop")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-43-alexei.starovoitov@gmail.com
+(cherry picked from commit c1b5decc73149f69db0b8d28ebcea204249e3b0b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/filter.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/net/core/filter.c b/net/core/filter.c
+index 28ce38aa913fe..ac57a78a669b2 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -2346,7 +2346,11 @@ static int bpf_out_neigh_v4(struct net *net, struct sk_buff *skb,
+ 	}
+ 
+ 	rcu_read_lock();
+-	if (!nh) {
++	if (!nh && netif_is_l3_master(dev)) {
++		/* The route leads to another device, this one looks it up again */
++		skb_dst_drop(skb);
++		neigh = ip_neigh_gw4(dev, htonl(INADDR_ANY));
++	} else if (!nh) {
+ 		struct rtable *rt = skb_rtable(skb);
+ 
+ 		neigh = ip_neigh_for_gw(rt, skb, &is_v6gw);
+-- 
+2.47.3
+

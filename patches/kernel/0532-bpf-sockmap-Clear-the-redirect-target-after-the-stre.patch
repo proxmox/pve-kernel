@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sechang Lim <rhkrqnwk98@gmail.com>
+Date: Thu, 26 Nov 2026 10:19:41 +0000
+Subject: [PATCH] bpf, sockmap: Clear the redirect target after the stream
+ parser runs
+
+A stream parser can call bpf_sk_redirect_{map,hash}(), which store the
+target socket in skb->_sk_redir. sk_psock_strp_parse() never clears it,
+and it shares storage with skb->_skb_refdst, so skb_dst_drop() later
+passes the socket to dst_release():
+
+  KASAN: null-ptr-deref in range [0x0000000000000128-0x000000000000012f]
+  RIP: 0010:percpu_counter_add_batch+0x24/0x220
+  Call Trace:
+   dst_release.part.0+0xc9/0x180
+   skb_release_head_state+0x1cc/0x2f0
+   sk_skb_reason_drop+0xbc/0x420
+   strp_done+0xcf/0x150
+   sk_psock_destroy+0x85e/0xb10
+
+Drop the dst before the parser runs, as the verdict paths do, and clear
+the redirect after it. The parser's redirect was never used.
+
+Fixes: e3526bb92a20 ("skmsg: Move sk_redir from TCP_SKB_CB to skb")
+Signed-off-by: Sechang Lim <rhkrqnwk98@gmail.com>
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Reviewed-by: Jiayuan Chen <jiayuan.chen@linux.dev>
+Link: https://patch.msgid.link/20261126101950.1682160-1-rhkrqnwk98@gmail.com
+(cherry picked from commit 14f6b10422d640695803c621687f790f6f3d2401)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/skmsg.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/net/core/skmsg.c b/net/core/skmsg.c
+index 3fd7c5353bc8b..b7c3c22c99979 100644
+--- a/net/core/skmsg.c
++++ b/net/core/skmsg.c
+@@ -1156,7 +1156,9 @@ static int sk_psock_strp_parse(struct strparser *strp, struct sk_buff *skb)
+ 	prog = READ_ONCE(psock->progs.stream_parser);
+ 	if (likely(prog)) {
+ 		skb->sk = psock->sk;
++		skb_dst_drop(skb);
+ 		ret = bpf_prog_run_pin_on_cpu(prog, skb);
++		skb_bpf_redirect_clear(skb);
+ 		skb->sk = NULL;
+ 	}
+ 	rcu_read_unlock();
+-- 
+2.47.3
+

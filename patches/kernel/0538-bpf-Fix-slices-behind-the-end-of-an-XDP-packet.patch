@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:31 +0000
+Subject: [PATCH] bpf: Fix slices behind the end of an XDP packet
+
+A dynptr keeps the size that the packet had at bpf_dynptr_from_xdp().
+When the packet has shrunk since, bpf_dynptr_slice() takes the error of
+bpf_xdp_pointer() for "not linear" and copies from the frags. A linear
+packet has none, its skb_shared_info is what the buffer held before.
+
+Return NULL. Don't look at the frags of a linear packet for a length of
+0 at its end either.
+
+Fixes: 66e3a13e7c2c ("bpf: Add bpf_dynptr_slice and bpf_dynptr_slice_rdwr")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-41-alexei.starovoitov@gmail.com
+(cherry picked from commit 2fc7a1733992e28d4c89f57e2c237b85b236d83c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/helpers.c | 4 +++-
+ net/core/filter.c    | 2 +-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/bpf/helpers.c b/kernel/bpf/helpers.c
+index 17bfbd6eb77ee..e90b6def92807 100644
+--- a/kernel/bpf/helpers.c
++++ b/kernel/bpf/helpers.c
+@@ -13,6 +13,7 @@
+ #include <linux/sched.h>
+ #include <linux/uidgid.h>
+ #include <linux/filter.h>
++#include <net/xdp.h>
+ #include <linux/ctype.h>
+ #include <linux/jiffies.h>
+ #include <linux/pid_namespace.h>
+@@ -2863,7 +2864,8 @@ __bpf_kfunc void *bpf_dynptr_slice(const struct bpf_dynptr *p, u64 offset,
+ 		if (!IS_ERR_OR_NULL(xdp_ptr))
+ 			return xdp_ptr;
+ 
+-		if (!buffer__nullable)
++		/* the packet may be shorter than it was for bpf_dynptr_from_xdp() */
++		if (!buffer__nullable || ptr->offset + offset + len > xdp_get_buff_len(ptr->data))
+ 			return NULL;
+ 		bpf_xdp_copy_buf(ptr->data, ptr->offset + offset, buffer__nullable, len, false);
+ 		return buffer__nullable;
+diff --git a/net/core/filter.c b/net/core/filter.c
+index fc27154b2f86e..7fbe771aecb5b 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -4123,7 +4123,7 @@ void *bpf_xdp_pointer(struct xdp_buff *xdp, u32 offset, u32 len)
+ 	if (unlikely(offset + len > xdp_get_buff_len(xdp)))
+ 		return ERR_PTR(-EINVAL);
+ 
+-	if (likely(offset < size)) /* linear area */
++	if (likely(offset < size || !xdp_buff_has_frags(xdp))) /* linear area */
+ 		goto out;
+ 
+ 	sinfo = xdp_get_shared_info_from_buff(xdp);
+-- 
+2.47.3
+

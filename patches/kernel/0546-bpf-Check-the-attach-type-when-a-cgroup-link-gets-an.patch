@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:08 +0000
+Subject: [PATCH] bpf: Check the attach type when a cgroup link gets another
+ program
+
+BPF_LINK_UPDATE compares only the type of the program. A program that is
+verified for one hook runs in another one. In setsockopt the result of
+bpf_get_retval() is an errno, in getsockopt it is any int.
+
+Check expected_attach_type, as the attach does.
+
+Fixes: 0c991ebc8c69 ("bpf: Implement bpf_prog replacement for an active bpf_cgroup_link")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-18-alexei.starovoitov@gmail.com
+(cherry picked from commit a5e757f6cb34e1be0700359a02567722bcbbf6e3)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/cgroup.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/bpf/cgroup.c b/kernel/bpf/cgroup.c
+index 0fc50048c3893..a531ae30707d8 100644
+--- a/kernel/bpf/cgroup.c
++++ b/kernel/bpf/cgroup.c
+@@ -1040,6 +1040,24 @@ static bool cgroup_bpf_storages_compatible(struct bpf_prog *old_prog,
+ 	return true;
+ }
+ 
++/* See bpf_prog_attach_check_attach_type() */
++static bool prog_is_for_attach_type(const struct bpf_prog *prog, enum bpf_attach_type type)
++{
++	switch (prog->type) {
++	case BPF_PROG_TYPE_CGROUP_SKB:
++		if (!prog->enforce_expected_attach_type)
++			return true;
++		fallthrough;
++	case BPF_PROG_TYPE_CGROUP_SOCK:
++	case BPF_PROG_TYPE_CGROUP_SOCK_ADDR:
++	case BPF_PROG_TYPE_CGROUP_SOCKOPT:
++	case BPF_PROG_TYPE_LSM:
++		return prog->expected_attach_type == type;
++	default:
++		return true;
++	}
++}
++
+ /**
+  * __cgroup_bpf_replace() - Replace link's program and propagate the change
+  *                          to descendants
+@@ -1066,7 +1084,8 @@ static int __cgroup_bpf_replace(struct cgroup *cgrp,
+ 
+ 	progs = &cgrp->bpf.progs[atype];
+ 
+-	if (link->link.prog->type != new_prog->type)
++	if (link->link.prog->type != new_prog->type ||
++	    !prog_is_for_attach_type(new_prog, link->link.attach_type))
+ 		return -EINVAL;
+ 
+ 	hlist_for_each_entry(pl, progs, node) {
+-- 
+2.47.3
+

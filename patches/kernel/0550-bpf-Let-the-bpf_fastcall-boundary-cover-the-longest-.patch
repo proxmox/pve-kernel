@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Mon, 23 Nov 2026 20:45:42 +0100
+Subject: [PATCH] bpf: Let the bpf_fastcall boundary cover the longest pattern
+
+A subprog can have bpf_fastcall patterns of different length:
+
+  *(u64 *)(r10 - 8) = r2
+  *(u64 *)(r10 - 16) = r1
+  call bpf_get_smp_processor_id
+  r1 = *(u64 *)(r10 - 16)
+  r2 = *(u64 *)(r10 - 8)
+  *(u64 *)(r10 - 16) = r1
+  call bpf_get_smp_processor_id
+  r1 = *(u64 *)(r10 - 16)
+  r0 = *(u64 *)(r10 - 8)
+
+For each pattern, take the offset just above its highest spill slot: 0 for
+the first pattern here, -8 for the second. Currently
+mark_fastcall_pattern_for_call() keeps the lowest of these offsets in
+fastcall_stack_off, the bpf_fastcall boundary of the subprog, which is -8
+here. check_fastcall_stack_contract() looks only at accesses below the
+boundary, so the last load, at -8, does not switch the rewrite off.
+bpf_remove_fastcall_spills_fills() then removes all three pairs of a spill
+and a fill, and the load reads a slot that nothing wrote, while the
+verifier took it for a slot with the type of R2.
+
+Keep the highest of these offsets instead: every slot of every pattern is
+below it. Start from S16_MIN, the value that says that nothing is
+rewritten. Stop at 0, as min() did, because a pattern in code that never
+runs may end above the frame pointer.
+
+Fixes: 5b5f51bff1b6 ("bpf: no_caller_saved_registers attribute for helper calls")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Signed-off-by: Kumar Kartikeya Dwivedi <memxor@gmail.com>
+Link: https://patch.msgid.link/adbe7671c30f744adf6682d6431b9d818039cefb.1795462417.git.memxor@gmail.com
+(cherry picked from commit 95d366cb57752fb8821488676f607ebd0050fa9e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/verifier.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/bpf/verifier.c b/kernel/bpf/verifier.c
+index 5c3290d56bcb7..3d8ac50f57ee1 100644
+--- a/kernel/bpf/verifier.c
++++ b/kernel/bpf/verifier.c
+@@ -18894,7 +18894,11 @@ static void mark_fastcall_pattern_for_call(struct bpf_verifier_env *env,
+ 		env->insn_aux_data[insn_idx].fastcall_spills_num = i - 1;
+ 	else
+ 		subprog->keep_fastcall_stack = 1;
+-	subprog->fastcall_stack_off = min(subprog->fastcall_stack_off, off);
++	/*
++	 * The upper end of the longest pattern: no slot of a pattern is above it. Code that never
++	 * runs may have a pattern that ends above the frame pointer.
++	 */
++	subprog->fastcall_stack_off = max(subprog->fastcall_stack_off, min_t(s16, off, 0));
+ }
+ 
+ static int mark_fastcall_patterns(struct bpf_verifier_env *env)
+@@ -18905,6 +18909,7 @@ static int mark_fastcall_patterns(struct bpf_verifier_env *env)
+ 	int s, i;
+ 
+ 	for (s = 0; s < env->subprog_cnt; ++s, ++subprog) {
++		subprog->fastcall_stack_off = S16_MIN;
+ 		/* find lowest stack spill offset used in this subprog */
+ 		lowest_off = 0;
+ 		for (i = subprog->start; i < (subprog + 1)->start; ++i) {
+-- 
+2.47.3
+

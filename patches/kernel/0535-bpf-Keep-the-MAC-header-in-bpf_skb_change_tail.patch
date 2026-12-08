@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:34 +0000
+Subject: [PATCH] bpf: Keep the MAC header in bpf_skb_change_tail()
+
+The least length of the skb is the offset of the transport header when
+it's set, also when that is below the offset of the network header.
+Callers of tc programs count on a skb that is not shorter than mac_len.
+
+Take the bigger one of the two offsets.
+
+Fixes: 5293efe62df8 ("bpf: add bpf_skb_change_tail helper")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-44-alexei.starovoitov@gmail.com
+(cherry picked from commit 28ffeb9cb9722f39854f11e5f0511a4a8c12d9fb)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/filter.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/net/core/filter.c b/net/core/filter.c
+index ec9cc7f2bd4d9..28ce38aa913fe 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -3838,7 +3838,7 @@ static u32 __bpf_skb_min_len(const struct sk_buff *skb)
+ 	if (skb_transport_header_was_set(skb)) {
+ 		offset = skb_transport_offset(skb);
+ 		if (offset > 0)
+-			min_len = offset;
++			min_len = max_t(u32, min_len, offset);
+ 	}
+ 	return min_len;
+ }
+-- 
+2.47.3
+
