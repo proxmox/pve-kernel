@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Masami Hiramatsu (Google)" <mhiramat@kernel.org>
+Date: Fri, 4 Dec 2026 15:06:53 +0900
+Subject: [PATCH] tracing: Hold file reference in splice buffer_ref
+
+tracing_buffers_splice_read() stores a raw pointer to
+iter->array_buffer->buffer in each struct buffer_ref attached to the pipe
+buffers, and buffer_ref_release() later dereferences ref->buffer in
+ring_buffer_free_read_page() when the pipe drains or closes.
+
+However, struct buffer_ref does not hold a reference to the source file
+(and thus the owning struct trace_array). If the trace_pipe_raw file
+descriptor is closed while spliced pages are still sitting in the pipe
+and the trace instance is then destroyed (via manual rmdir or backup
+instance autoremove), ring_buffer_free_read_page() dereferences the freed
+trace_buffer, causing a use-after-free.
+
+Store a get_file(file) reference in struct buffer_ref for each spliced
+page and release it via fput() in buffer_ref_release() after
+ring_buffer_free_read_page(). Holding the file reference keeps the
+trace_array (including tr->trace_ref, so tracer switches and instance
+removal return -EBUSY until the pipe drains) and its ring buffer alive
+without taking trace_types_lock on the splice data path.
+
+Cc: stable@vger.kernel.org
+Fixes: 73a757e63114 ("ring-buffer: Return reader page back into existing ring buffer")
+Link: https://patch.msgid.link/179636441309.1289712.3872630578310009929.stgit@mhiramat.c.googlers.com
+Signed-off-by: Masami Hiramatsu (Google) <mhiramat@kernel.org>
+Signed-off-by: Steven Rostedt <rostedt@goodmis.org>
+(cherry picked from commit b26dd76962f7f80947e7b346e2e479a3d7b2953d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/trace.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/kernel/trace/trace.c b/kernel/trace/trace.c
+index 2f70a2b21d944..d58d25d87b061 100644
+--- a/kernel/trace/trace.c
++++ b/kernel/trace/trace.c
+@@ -42,6 +42,7 @@
+ #include <linux/init.h>
+ #include <linux/panic_notifier.h>
+ #include <linux/poll.h>
++#include <linux/file.h>
+ #include <linux/nmi.h>
+ #include <linux/fs.h>
+ #include <linux/trace.h>
+@@ -8064,6 +8065,7 @@ static int tracing_buffers_release(struct inode *inode, struct file *file)
+ }
+ 
+ struct buffer_ref {
++	struct file			*file;
+ 	struct trace_buffer		*buffer;
+ 	struct buffer_data_read_page	*rpage;
+ 	int				cpu;
+@@ -8075,6 +8077,7 @@ static void buffer_ref_release(struct buffer_ref *ref)
+ 	if (!refcount_dec_and_test(&ref->refcount))
+ 		return;
+ 	ring_buffer_free_read_page(ref->buffer, ref->cpu, ref->rpage);
++	fput(ref->file);
+ 	kfree(ref);
+ }
+ 
+@@ -8194,6 +8197,7 @@ tracing_buffers_splice_read(struct file *file, loff_t *ppos,
+ 			break;
+ 		}
+ 
++		ref->file = get_file(file);
+ 		page = virt_to_page(ring_buffer_read_page_data(ref->rpage));
+ 
+ 		spd.pages[i] = page;
+-- 
+2.47.3
+

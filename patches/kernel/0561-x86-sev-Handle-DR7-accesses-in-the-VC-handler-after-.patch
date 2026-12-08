@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ashish Kalra <ashish.kalra@amd.com>
+Date: Tue, 1 Dec 2026 21:00:30 +0000
+Subject: [PATCH] x86/sev: Handle DR7 accesses in the #VC handler after GHCB
+ teardown
+
+machine_kexec() calls hw_breakpoint_disable(), which writes DR7. On
+SEV-ES/SNP guests that do not have DebugSwap enabled, DR7 accesses are
+intercepted and delivered to the guest as a #VC exception, which is
+normally serviced using a GHCB.
+
+By the time machine_kexec() runs, snp_kexec_finish() (called from
+native_machine_shutdown()) has already converted the per-CPU GHCBs and
+the boot GHCB back to private, set boot_ghcb to NULL and cleared
+sev_cfg.ghcbs_initialized. The DR7 write therefore raises a #VC that
+dereferences a NULL GHCB pointer and kexec fails.
+
+Before
+
+  3645eb7e3915 ("x86/fred: Fix early boot failures on SEV-ES/SNP guests"),
+
+__sev_get_ghcb() returned the per-CPU GHCB in this window. That page had
+already been converted back to private, so the hypervisor could not read
+the request nor write a response, and the guest treated its own stale
+GHCB contents as a successful reply. The DR7 write was silently dropped
+and the kexec only worked by accident. Since that commit, __sev_get_ghcb()
+returns the now NULL boot_ghcb instead.
+
+The GHCB MSR protocol cannot help here: apart from CPUID, it has no
+request that corresponds to an intercepted instruction, so a DR7 access
+cannot be forwarded to the hypervisor without a GHCB.
+
+So, handle the #VC without a GHCB: verify that it is a genuine DR7
+access and complete it locally, returning the reset value for reads and
+dropping writes.
+
+This is safe because, without DebugSwap, the hypervisor only tracks the
+DR7 value and cannot load it into the encrypted VMSA, and the kexec'ed
+kernel writes DR7 again in cpu_init(). Only DR7 accesses are currently
+handled this way; any other #VC in that window terminates the guest with
+a new, specific reason code instead of dereferencing a NULL GHCB.
+
+  [ bp: Massage commit message. ]
+
+Fixes: 3074152e56c9 ("x86/sev: Convert shared memory back to private on kexec")
+Signed-off-by: Ashish Kalra <ashish.kalra@amd.com>
+Signed-off-by: Borislav Petkov (AMD) <bp@alien8.de>
+Cc: stable@vger.kernel.org
+Link: https://patch.msgid.link/4f8dc645aafd49c65dfa5456f097b4d3122862e4.1796158168.git.ashish.kalra@amd.com
+(cherry picked from commit a7505e93b280feef120376e17e0c7fd2839c2f42)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ arch/x86/coco/sev/vc-handle.c     | 35 +++++++++++++++++++++++++++++++
+ arch/x86/include/asm/sev-common.h |  1 +
+ 2 files changed, 36 insertions(+)
+
+diff --git a/arch/x86/coco/sev/vc-handle.c b/arch/x86/coco/sev/vc-handle.c
+index d98b5c08ef00d..9a256a7230e2a 100644
+--- a/arch/x86/coco/sev/vc-handle.c
++++ b/arch/x86/coco/sev/vc-handle.c
+@@ -889,6 +889,39 @@ static __always_inline bool vc_from_invalid_context(struct pt_regs *regs)
+ 	return is_vc2_stack(sp) && !is_vc2_stack(prev_sp);
+ }
+ 
++static bool vc_handle_no_ghcb(struct pt_regs *regs, unsigned long exit_code)
++{
++	struct es_em_ctxt ctxt;
++	long *reg;
++
++	/* Without a GHCB, only DR7 accesses are currently handled */
++	if (exit_code != SVM_EXIT_READ_DR7 && exit_code != SVM_EXIT_WRITE_DR7)
++		goto fail;
++
++	if (sev_status & MSR_AMD64_SNP_DEBUG_SWAP)
++		goto fail;
++
++	if (vc_init_em_ctxt(&ctxt, regs, exit_code) != ES_OK)
++		goto fail;
++
++	if (vc_check_opcode_bytes(&ctxt, exit_code) != ES_OK)
++		goto fail;
++
++	reg = vc_insn_get_rm(&ctxt);
++	if (!reg)
++		goto fail;
++
++	if (exit_code == SVM_EXIT_READ_DR7)
++		*reg = DR7_RESET_VALUE;
++
++	vc_finish_insn(&ctxt);
++
++	return true;
++
++fail:
++	sev_es_terminate(SEV_TERM_SET_LINUX, GHCB_TERM_VC_NO_GHCB);
++}
++
+ static bool vc_raw_handle_exception(struct pt_regs *regs, unsigned long error_code)
+ {
+ 	struct ghcb_state state;
+@@ -898,6 +931,8 @@ static bool vc_raw_handle_exception(struct pt_regs *regs, unsigned long error_co
+ 	bool ret = true;
+ 
+ 	ghcb = __sev_get_ghcb(&state);
++	if (!ghcb)
++		return vc_handle_no_ghcb(regs, error_code);
+ 
+ 	vc_ghcb_invalidate(ghcb);
+ 	result = vc_init_em_ctxt(&ctxt, regs, error_code);
+diff --git a/arch/x86/include/asm/sev-common.h b/arch/x86/include/asm/sev-common.h
+index 01a6e4dbe4235..b0a64a49875cc 100644
+--- a/arch/x86/include/asm/sev-common.h
++++ b/arch/x86/include/asm/sev-common.h
+@@ -209,6 +209,7 @@ struct snp_psc_desc {
+ #define GHCB_TERM_SECURE_TSC		10	/* Secure TSC initialization failed */
+ #define GHCB_TERM_SVSM_CA_REMAP_FAIL	11	/* SVSM is present but CA could not be remapped */
+ #define GHCB_TERM_SAVIC_FAIL		12	/* Secure AVIC-specific failure */
++#define GHCB_TERM_VC_NO_GHCB		13	/* #VC that can't be handled without a GHCB */
+ 
+ #define GHCB_RESP_CODE(v)		((v) & GHCB_MSR_INFO_MASK)
+ 
+-- 
+2.47.3
+

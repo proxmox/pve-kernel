@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Baek Kyu, Kim" <pocj8ur4in@gmail.com>
+Date: Fri, 30 Oct 2026 02:31:27 +0900
+Subject: [PATCH] tracing: Free tracer resources on instance creation failure
+
+Creating a tracefs instance can allocate private tracer nodes, copied
+flags and option arrays before trace_array_create_dir() returns. If a
+later allocation fails, trace_array_create_systems() frees the trace_array
+without releasing those private allocations. The failed instance is never
+registered, so normal removal cannot reclaim them.
+
+Free the tracer nodes and option arrays when trace_array_create_dir()
+fails, then continue through the existing trace_array cleanup. Share the
+option array cleanup with normal instance removal. Earlier failures still
+use out_free_tr because the tracer list is not yet initialized there.
+
+Cc: stable@vger.kernel.org
+Link: https://patch.msgid.link/20261029173127.387835-1-pocj8ur4in@gmail.com
+Fixes: 428add559b69 ("tracing: Have tracer option be instance specific")
+Signed-off-by: Baek Kyu, Kim <pocj8ur4in@gmail.com>
+Signed-off-by: Steven Rostedt <rostedt@goodmis.org>
+(cherry picked from commit a20691808762d48ae38191cf856878e4c901b553)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/trace.c | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/kernel/trace/trace.c b/kernel/trace/trace.c
+index 700f45a794f76..2f70a2b21d944 100644
+--- a/kernel/trace/trace.c
++++ b/kernel/trace/trace.c
+@@ -1980,6 +1980,13 @@ static void free_tracers(struct trace_array *tr)
+ 	}
+ }
+ 
++static void free_tracer_options(struct trace_array *tr)
++{
++	for (int i = 0; i < tr->nr_topts; i++)
++		kfree(tr->topts[i].topts);
++	kfree(tr->topts);
++}
++
+ /**
+  * register_tracer - register a tracer with the ftrace system.
+  * @type: the plugin for the tracer
+@@ -9824,7 +9831,7 @@ trace_array_create_systems(const char *name, const char *systems,
+ 	if (trace_instance_dir) {
+ 		ret = trace_array_create_dir(tr);
+ 		if (ret)
+-			goto out_free_tr;
++			goto out_free_tracers;
+ 	} else
+ 		__trace_early_add_events(tr);
+ 
+@@ -9834,6 +9841,9 @@ trace_array_create_systems(const char *name, const char *systems,
+ 
+ 	return tr;
+ 
++ out_free_tracers:
++	free_tracers(tr);
++	free_tracer_options(tr);
+  out_free_tr:
+ 	ftrace_free_ftrace_ops(tr);
+ 	free_trace_buffers(tr);
+@@ -9987,10 +9997,7 @@ static int __remove_instance(struct trace_array *tr)
+ 	if (tr->flags & TRACE_ARRAY_FL_VMALLOC)
+ 		vfree((void *)tr->range_addr_start);
+ 
+-	for (i = 0; i < tr->nr_topts; i++) {
+-		kfree(tr->topts[i].topts);
+-	}
+-	kfree(tr->topts);
++	free_tracer_options(tr);
+ 
+ 	free_cpumask_var(tr->pipe_cpumask);
+ 	free_cpumask_var(tr->tracing_cpumask);
+-- 
+2.47.3
+

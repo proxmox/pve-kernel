@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Carlier <devnexen@gmail.com>
+Date: Sat, 31 Oct 2026 21:24:35 +0000
+Subject: [PATCH] tracing/user_events: Don't free an event that a dynamic event
+ still references
+
+An eprobe takes a reference on the call of the event it attaches to,
+and kprobe, uprobe, fprobe and synth events all refuse to go away while
+trace_event_dyn_busy() says such a reference exists. user_events never
+checks it, so a user event can be freed under an eprobe:
+
+  echo 'u:test u32 a' >> dynamic_events
+  echo 'e:ep user_events/test a=$a' >> dynamic_events
+  echo '-:user_events/test u32 a' >> dynamic_events
+  echo '-:eprobes/ep' >> dynamic_events
+
+The last write drops the reference on the freed call.
+
+If the last fd of a non-persistent event closes while such a reference
+is held, the delayed destroy now fails. Mark the event persistent then,
+so it can still be deleted once the reference is gone instead of being
+leaked.
+
+Return -EBUSY from destroy_user_event() in that case.
+
+Fixes: 7f5a08c79df3 ("user_events: Add minimal support for trace_event into ftrace")
+Cc: stable@vger.kernel.org
+Link: https://patch.msgid.link/20261031212453.16116-1-devnexen@gmail.com
+Signed-off-by: David Carlier <devnexen@gmail.com>
+Signed-off-by: Steven Rostedt <rostedt@goodmis.org>
+(cherry picked from commit 0fbdc293697a5d72dc985e533eef5155a1b264cc)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/trace_events_user.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/kernel/trace/trace_events_user.c b/kernel/trace/trace_events_user.c
+index e190dad1eb914..069139206579c 100644
+--- a/kernel/trace/trace_events_user.c
++++ b/kernel/trace/trace_events_user.c
+@@ -256,6 +256,11 @@ static void delayed_destroy_user_event(struct work_struct *work)
+ 		 * attempt to delete it later.
+ 		 */
+ 		pr_warn("user_events: Unable to delete event\n");
++		/*
++		 * Keep it as persistent so it can be still deleted
++		 * since nobody own this event
++		 */
++		user->reg_flags |= USER_EVENT_REG_PERSIST;
+ 		refcount_set(&user->refcnt, 1);
+ 	}
+ out:
+@@ -1506,6 +1511,10 @@ static int destroy_user_event(struct user_event *user)
+ 
+ 	lockdep_assert_held(&event_mutex);
+ 
++	/* If there is a reference to a dynamic event */
++	if (trace_event_dyn_busy(&user->call))
++		return -EBUSY;
++
+ 	/*
+ 	 * Detach the fields before removing the call. Removing the event
+ 	 * frees the field list memory (trace_destroy_fields() is run on
+-- 
+2.47.3
+

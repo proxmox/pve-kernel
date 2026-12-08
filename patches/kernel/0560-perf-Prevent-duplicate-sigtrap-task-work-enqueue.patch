@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tengda Wu <wutengda@huaweicloud.com>
+Date: Thu, 19 Nov 2026 09:51:00 +0000
+Subject: [PATCH] perf: Prevent duplicate sigtrap task work enqueue
+
+The sigtrap handling in __perf_event_overflow() checks
+event->pending_work before calling task_work_add(), but only sets
+pending_work after the task work has been queued.
+
+This leaves a window where an NMI can interrupt task_work_add() and
+re-enter __perf_event_overflow() for the same (software/tracepoint)
+event. Since pending_work is still zero, the nested invocation can
+enqueue the same pending_task again.
+
+The re-entrant call path looks like this:
+
+  __perf_event_overflow()
+    task_work_add()
+      <NMI>
+        __perf_event_overflow()
+          task_work_add()
+
+The nested invocation may enqueue pending_task before the outer
+invocation does. When the outer invocation resumes, it inserts the
+same task work entry again, potentially creating a cycle in the task
+work list.
+
+As a result, perf_pending_task() may be executed repeatedly, leading
+to unbalanced event reference counting.
+
+Fix this by atomically claiming pending_work with cmpxchg_local()
+before calling task_work_add(). This ensures that only one invocation
+can enqueue the task work, even when another overflow occurs
+re-entrantly from an NMI.
+
+Notably: sigtrap events must be per-task, meaning that the there is no
+concurrency, only re-entrancy.
+
+[peterz: clarify and rewrite]
+Fixes: c5d93d23a260 ("perf: Enqueue SIGTRAP always via task_work.")
+Signed-off-by: Tengda Wu <wutengda@huaweicloud.com>
+Signed-off-by: Peter Zijlstra (Intel) <peterz@infradead.org>
+Link: https://patch.msgid.link/45bd71c976aea1a0e8bf5762dd6b6552e6009439.1795053619.git.wutengda@huaweicloud.com
+(cherry picked from commit e4c5112f01816b0ac6d74724545eca1195788c38)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/events/core.c | 32 ++++++++++++++++++++++----------
+ 1 file changed, 22 insertions(+), 10 deletions(-)
+
+diff --git a/kernel/events/core.c b/kernel/events/core.c
+index 3ba6ed68be8c0..30270ddc0b830 100644
+--- a/kernel/events/core.c
++++ b/kernel/events/core.c
+@@ -7731,9 +7731,15 @@ static void perf_pending_task(struct callback_head *head)
+ 	rctx = perf_swevent_get_recursion_context();
+ 
+ 	if (event->pending_work) {
+-		event->pending_work = 0;
+ 		perf_sigtrap(event);
+ 		local_dec(&event->ctx->nr_no_switch_fast);
++		/*
++		 * event->pending_work also acts as a 'lock' for
++		 * event->{pending_addr, orig_type, attr.sig_data}. As such we
++		 * must clear after perf_sigtrap is complete.
++		 */
++		barrier();
++		event->pending_work = 0;
+ 	}
+ 	put_event(event);
+ 
+@@ -10781,16 +10787,22 @@ static int __perf_event_overflow(struct perf_event *event,
+ 
+ 		notify_mode = in_nmi() ? TWA_NMI_CURRENT : TWA_RESUME;
+ 
+-		if (!event->pending_work &&
+-		    !task_work_add(current, &event->pending_task, notify_mode)) {
+-			event->pending_work = pending_id;
+-			local_inc(&event->ctx->nr_no_switch_fast);
+-			WARN_ON_ONCE(!atomic_long_inc_not_zero(&event->refcount));
+-
+-			event->pending_addr = 0;
+-			if (valid_sample && (data->sample_flags & PERF_SAMPLE_ADDR))
+-				event->pending_addr = data->addr;
++		/*
++		 * Software events can nest and attempt this recursively;
++		 * claim the pending_work before task_work_add() recurses.
++		 */
++		if (cmpxchg_local(&event->pending_work, 0, 1) == 0) {
++			if (!task_work_add(current, &event->pending_task, notify_mode)) {
++				event->pending_work = pending_id;
++				local_inc(&event->ctx->nr_no_switch_fast);
++				WARN_ON_ONCE(!atomic_long_inc_not_zero(&event->refcount));
+ 
++				event->pending_addr = 0;
++				if (valid_sample && (data->sample_flags & PERF_SAMPLE_ADDR))
++					event->pending_addr = data->addr;
++			} else {
++				event->pending_work = 0;
++			}
+ 		} else if (event->attr.exclude_kernel && valid_sample) {
+ 			/*
+ 			 * Should not be able to return to user space without
+-- 
+2.47.3
+

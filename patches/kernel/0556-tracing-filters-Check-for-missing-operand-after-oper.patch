@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Masami Hiramatsu (Google)" <mhiramat@kernel.org>
+Date: Thu, 29 Oct 2026 10:38:11 +0900
+Subject: [PATCH] tracing/filters: Check for missing operand after operator in
+ parse_pred()
+
+In parse_pred(), after matching the operator and skipping whitespace,
+the filter string may terminate (str[i] == '\0') if the operand is
+missing (e.g. "ip ==" or "common_pid ==").
+
+For function events, the loop 'for (i++; str[i]; i++)' unconditionally
+increments 'i' past the NUL terminator, causing an out-of-bounds read.
+For other event types, allocating a predicate only to fail later during
+value parsing is wasteful.
+
+Check if 'str[i]' is NUL immediately after skipping whitespace after
+the operator, and report FILT_ERR_INVALID_FILTER.
+
+Cc: stable@vger.kernel.org
+Fixes: 80765597bc58 ("tracing: Rewrite filter logic to be simpler and faster")
+Link: https://patch.msgid.link/179323789181.740114.16161070743864669086.stgit@devnote2
+Signed-off-by: Masami Hiramatsu (Google) <mhiramat@kernel.org>
+Signed-off-by: Steven Rostedt <rostedt@goodmis.org>
+(cherry picked from commit 42647658bdd8434a90c1b63391081396f36820ba)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/trace_events_filter.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/kernel/trace/trace_events_filter.c b/kernel/trace/trace_events_filter.c
+index fd223708519e4..cadee83808c05 100644
+--- a/kernel/trace/trace_events_filter.c
++++ b/kernel/trace/trace_events_filter.c
+@@ -1724,6 +1724,11 @@ static int parse_pred(const char *str, void *data,
+ 	while (isspace(str[i]))
+ 		i++;
+ 
++	if (!str[i]) {
++		parse_error(pe, FILT_ERR_INVALID_FILTER, pos + i);
++		goto err_free;
++	}
++
+ 	s = i;
+ 
+ 	pred = kzalloc_obj(*pred);
+-- 
+2.47.3
+
