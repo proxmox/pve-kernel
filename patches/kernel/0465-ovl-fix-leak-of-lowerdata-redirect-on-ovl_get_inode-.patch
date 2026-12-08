@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amir Goldstein <amir73il@gmail.com>
+Date: Sat, 7 Nov 2026 15:48:36 +0100
+Subject: [PATCH] ovl: fix leak of lowerdata redirect on ovl_get_inode()
+ failure
+
+ovl_lookup_layers() moves d->redirect into oip.lowerdata_redirect and
+clears d->redirect before calling ovl_get_inode().  When ovl_get_inode()
+fails, it does not free oip.lowerdata_redirect, and ovl_lookup() frees
+the already cleared d->redirect, so the lowerdata redirect string is
+leaked.
+
+Clear d->redirect only after ovl_get_inode() has succeeded, like
+d->upperredirect, so that ovl_lookup() frees it on failure.
+
+Fixes: 2b21da920866 ("ovl: prepare to store lowerdata redirect for lazy lowerdata lookup")
+Closes: https://sashiko.dev/#/bug/linux-dabbd363-9c71-4915-af72-e2b5e75fa58e
+Cc: stable@vger.kernel.org
+Signed-off-by: Amir Goldstein <amir73il@gmail.com>
+(cherry picked from commit f1b7e5534854043077bb72afc8d87ad1e0b283e0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/overlayfs/namei.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/fs/overlayfs/namei.c b/fs/overlayfs/namei.c
+index 2e9c377ee9ad2..ed808123fb55e 100644
+--- a/fs/overlayfs/namei.c
++++ b/fs/overlayfs/namei.c
+@@ -1367,15 +1367,16 @@ static int ovl_lookup_layers(struct ovl_lookup_ctx *ctx, struct ovl_lookup_data
+ 		};
+ 
+ 		/* Store lowerdata redirect for lazy lookup */
+-		if (ctx->ctr > 1 && !d->is_dir && !ctx->stack[ctx->ctr - 1].dentry) {
++		if (ctx->ctr > 1 && !d->is_dir && !ctx->stack[ctx->ctr - 1].dentry)
+ 			oip.lowerdata_redirect = d->redirect;
+-			d->redirect = NULL;
+-		}
+ 
+ 		inode = ovl_get_inode(dentry->d_sb, &oip);
+ 		if (IS_ERR(inode))
+ 			return PTR_ERR(inode);
+ 
++		if (oip.lowerdata_redirect)
++			d->redirect = NULL;
++
+ 		ctx->inode = inode;
+ 		if (ctx->upperdentry && !uppermetacopy)
+ 			ovl_set_flag(OVL_UPPERDATA, ctx->inode);
+-- 
+2.47.3
+

@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ding Feng <dingf3ng@gmail.com>
+Date: Thu, 26 Nov 2026 01:13:48 +0800
+Subject: [PATCH] statmount: retry an overflowed seq buffer before any other
+ check
+
+statmount_string() checks whether the seq_file overflowed only after
+two earlier returns, and both can hide the overflow.
+
+The size check runs first. After an overflow, seq->count equals
+seq->size, so every buffer of up to sizeof(struct statmount) +
+seq->size bytes gets -EOVERFLOW, and the retry with a larger seq buffer
+never runs. The result can still fit in such a buffer.
+statmount_mnt_root() and statmount_sb_source() write escaped strings
+and unescape them in place, so the escaped form can overflow the
+3 * PATH_MAX seq buffer while the final string is much shorter. A bind
+mount whose root is a 3765-byte path of spaces needs a 4.3 KiB buffer,
+but STATMOUNT_MNT_ROOT fails with -EOVERFLOW for every buffer up to
+12800 bytes and succeeds from 12801.
+
+The early return for a string that emits nothing runs before both. The
+NUL written after a string that ends one byte before the end of the seq
+buffer leaves seq->count == seq->size. The next string then emits
+nothing, and the early return drops it with no error and no retry. With
+a tmpfs mounted on a 12278-byte path, statmount() for
+STATMOUNT_FS_TYPE | STATMOUNT_MNT_ROOT | STATMOUNT_MNT_POINT |
+STATMOUNT_SB_SOURCE returns 0 without STATMOUNT_SB_SOURCE.
+
+Check for the overflow before both, so the string is regenerated in a
+larger seq buffer.
+
+Fixes: 68385d77c05b ("statmount: simplify string option retrieval")
+Fixes: 75ead69a7173 ("fs: don't let statmount return empty strings")
+Reported-by: Kyuwon Cho <kyuwoncho18@gmail.com>
+Closes: https://lore.kernel.org/all/179552693473.1490262.10477620788152048784@gmail.com/
+Suggested-by: Kyuwon Cho <kyuwoncho18@gmail.com>
+Signed-off-by: Ding Feng <dingf3ng@gmail.com>
+Link: https://patch.msgid.link/20261125-statmount-retry-v2-1-dingf3ng@gmail.com
+Tested-by: Kyuwon Cho <kyuwoncho18@gmail.com>
+Reviewed-by: Jan Kara <jack@suse.cz>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit d9a8b561f8d3954b6973b4251d892e3a029ec7e1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/namespace.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/fs/namespace.c b/fs/namespace.c
+index fc519d1c7c59d..ace0419d8144a 100644
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -5742,6 +5742,10 @@ static int statmount_string(struct kstatmount *s, u64 flag)
+ 		return -EINVAL;
+ 	}
+ 
++	/* signal a retry */
++	if (unlikely(seq_has_overflowed(seq)))
++		return -EAGAIN;
++
+ 	/*
+ 	 * If nothing was emitted, return to avoid setting the flag
+ 	 * and terminating the buffer.
+@@ -5753,10 +5757,6 @@ static int statmount_string(struct kstatmount *s, u64 flag)
+ 	if (kbufsize >= s->bufsize)
+ 		return -EOVERFLOW;
+ 
+-	/* signal a retry */
+-	if (unlikely(seq_has_overflowed(seq)))
+-		return -EAGAIN;
+-
+ 	if (ret)
+ 		return ret;
+ 
+-- 
+2.47.3
+

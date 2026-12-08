@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hristos Nenkov <nenkov2004@gmail.com>
+Date: Tue, 17 Nov 2026 08:31:47 -0600
+Subject: [PATCH] fuse: preserve daemon-owned ACL permission decisions
+
+FUSE daemons without default_permissions historically handled POSIX ACL
+ownership decisions themselves. The generic ACL owner check prevents
+non-owner ACL changes from reaching these daemons.
+
+Add IOP_SET_ACL_OWNER_CHECK so a filesystem can perform the owner check
+in ->set_acl(). Set it on FUSE inodes and check ownership in fuse_set_acl()
+when default_permissions is enabled. FUSE_POSIX_ACL also enables
+default_permissions, so it needs no separate check.
+
+Other filesystems retain the generic ownership check.
+
+Reported-by: Lakshita Jain <lakshita.jain@databricks.com>
+Link: https://lore.kernel.org/all/CALE1rk6tGt_Pe7CpFL1NSTgugVpXLH_iguO2D9VsAVHn1p-02w@mail.gmail.com/
+Suggested-by: Christian Brauner <brauner@kernel.org>
+Signed-off-by: Hristos Nenkov <nenkov2004@gmail.com>
+Link: https://patch.msgid.link/CAO7_G+xaooz=gYyO5kw3Qbz+1MF=TUD-XQpAy33ETSX2xBVQ-w@mail.gmail.com
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit cd8e8729bea39cf237297ee9a973350ba4458b98)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fuse/acl.c      | 9 +++++++++
+ fs/fuse/inode.c    | 6 ++++++
+ fs/posix_acl.c     | 3 ++-
+ include/linux/fs.h | 2 ++
+ 4 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/fs/fuse/acl.c b/fs/fuse/acl.c
+index cbde6ac1add35..d71e4622b90a5 100644
+--- a/fs/fuse/acl.c
++++ b/fs/fuse/acl.c
+@@ -100,6 +100,15 @@ int fuse_set_acl(struct mnt_idmap *idmap, struct dentry *dentry,
+ 	const char *name;
+ 	int ret;
+ 
++	/*
++	 * Without default_permissions the server does all permission
++	 * checking, including who may change POSIX ACLs. That's the same
++	 * thing fuse_do_setattr() does for chmod() and chown() by passing
++	 * ATTR_FORCE.
++	 */
++	if (fc->default_permissions && !inode_owner_or_capable(idmap, inode))
++		return -EPERM;
++
+ 	if (fuse_is_bad(inode))
+ 		return -EIO;
+ 
+diff --git a/fs/fuse/inode.c b/fs/fuse/inode.c
+index f13f3329d0da3..f615cc4a61bdf 100644
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -444,6 +444,12 @@ static void fuse_init_inode(struct inode *inode, struct fuse_attr *attr,
+ 	 */
+ 	if (!fc->posix_acl)
+ 		inode->i_acl = inode->i_default_acl = ACL_DONT_CACHE;
++	/*
++	 * Whether the kernel or the server decides who may change POSIX ACLs
++	 * depends on default_permissions which FUSE_POSIX_ACL turns on during
++	 * FUSE_INIT. So fuse_set_acl() does the owner check, not the vfs.
++	 */
++	inode->i_opflags |= IOP_SET_ACL_OWNER_CHECK;
+ }
+ 
+ static int fuse_inode_eq(struct inode *inode, void *_nodeidp)
+diff --git a/fs/posix_acl.c b/fs/posix_acl.c
+index 20818b8c7b836..6c454cc1e0c87 100644
+--- a/fs/posix_acl.c
++++ b/fs/posix_acl.c
+@@ -951,7 +951,8 @@ set_posix_acl(struct mnt_idmap *idmap, struct dentry *dentry,
+ 
+ 	if (type == ACL_TYPE_DEFAULT && !S_ISDIR(inode->i_mode))
+ 		return acl ? -EACCES : 0;
+-	if (!inode_owner_or_capable(idmap, inode))
++	if (!(inode->i_opflags & IOP_SET_ACL_OWNER_CHECK) &&
++	    !inode_owner_or_capable(idmap, inode))
+ 		return -EPERM;
+ 
+ 	if (acl) {
+diff --git a/include/linux/fs.h b/include/linux/fs.h
+index a8e944af99b92..540c6620a4441 100644
+--- a/include/linux/fs.h
++++ b/include/linux/fs.h
+@@ -632,6 +632,8 @@ is_uncached_acl(struct posix_acl *acl)
+ #define IOP_CACHED_LINK		0x0040
+ #define IOP_FASTPERM_MAY_EXEC	0x0080
+ #define IOP_FLCTX		0x0100
++/* ->set_acl() does the owner check itself */
++#define IOP_SET_ACL_OWNER_CHECK	0x0200
+ 
+ /*
+  * Inode state bits.  Protected by inode->i_lock
+-- 
+2.47.3
+

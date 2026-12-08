@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Brauner <brauner@kernel.org>
+Date: Tue, 1 Dec 2026 13:37:25 +0100
+Subject: [PATCH] user: don't let a chrooted task join a user namespace
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+create_user_ns() refuses chrooted callers because CAP_SYS_CHROOT in the
+new user namespace would let them chroot() their way out. Joining a user
+namespace hands out the same capabilities but userns_install() never
+checks. So a chrooted task can setns() into any user namespace owned by
+its uid, e.g., one an unchrooted process of the same user created, and
+escape. It doesn't need any capabilities for that and with pidfds it
+doesn't need access to /proc either.
+
+Refuse it unless the caller has CAP_SYS_CHROOT in its current user
+namespace. Such a caller can chroot() its way out anyway and this way we
+don't break root in a chroot that uses nsenter to join a user namespace.
+
+Fixes: 3151527ee007 ("userns:  Don't allow creation if the user is chrooted")
+Cc: stable@vger.kernel.org
+Reported-by: Ozan Ağdepe (NullSecurityX) <agdepeozan@gmail.com>
+Closes: https://lore.kernel.org/20261121193446.105396-1-agdepeozan@gmail.com
+Link: https://patch.msgid.link/20261201-work-mount-empty_mntns_chroot-v1-1-070c96c234bc@kernel.org
+Reviewed-by: Serge Hallyn <serge@hallyn.com>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 2f5b01184af4dc16db2beb0baef57daaba74ec19)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/user_namespace.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/kernel/user_namespace.c b/kernel/user_namespace.c
+index c0f635fd087a6..246265a8247b3 100644
+--- a/kernel/user_namespace.c
++++ b/kernel/user_namespace.c
+@@ -1367,6 +1367,15 @@ static int userns_install(struct nsset *nsset, struct ns_common *ns)
+ 	if (current->fs->users != 1)
+ 		return -EINVAL;
+ 
++	/*
++	 * Joining grants CAP_SYS_CHROOT in @user_ns, which lets a chrooted
++	 * caller leave its chroot. Ask for CAP_SYS_CHROOT in the caller's
++	 * user namespace then, like chroot() does.
++	 */
++	if (current_chrooted() &&
++	    !ns_capable(current_user_ns(), CAP_SYS_CHROOT))
++		return -EPERM;
++
+ 	if (!ns_capable(user_ns, CAP_SYS_ADMIN))
+ 		return -EPERM;
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Brauner <brauner@kernel.org>
+Date: Sun, 22 Nov 2026 10:44:39 +0100
+Subject: [PATCH] fhandle: only warn about disconnected directories
+
+When I relaxed the permission checks for open_by_handle_at() in
+commit 620c266f3949 ("fhandle: relax open_by_handle_at() permission
+checks") I added a warning for when walking up from a decoded directory
+ends neither at the root of the mount fd nor at the root of the
+superblock. But a superblock can have more than one root. nfs shares a
+superblock between mounts of disjoint subtrees of the same server
+filesystem and each of them has its own root dentry. If the decoded
+directory lives below one of the other roots the walk ends there and we
+warn.
+
+Mount two subdirectories of the same export with vers=3, encode a
+directory below the second mount with name_to_handle_at() and decode it
+from a new user and mount namespace with open_by_handle_at() and the
+first mount as the mount fd:
+
+  WARNING: fs/fhandle.c:260 at vfs_dentry_acceptable+0x2e3/0x4b0
+  Call Trace:
+   <TASK>
+   exportfs_decode_fh_raw+0x1de/0x840
+   do_handle_open+0x46e/0xb20
+   do_syscall_64+0x110/0x600
+   entry_SYSCALL_64_after_hwframe+0x77/0x7f
+   </TASK>
+
+The handle is still refused because the directory isn't reachable from
+the mount fd. But an unprivileged user can trigger the warning if the
+directories involved belong to them, e.g. if their home directory is
+one of the mounts.
+
+nfs isn't the only filesystem with more than one root per superblock.
+Every root that d_obtain_root() creates is IS_ROOT() without
+DCACHE_DISCONNECTED. reconnect_path() stops there and so does our walk.
+nilfs2 shares one superblock between the current tree and all read-only
+snapshot mounts and the root of each snapshot comes from
+d_obtain_root(). So decoding a directory handle from a snapshot with the
+main mount as the mount fd warns the same way. ceph gives the snapdir of
+a snapshotted directory whose head directory was unlinked a root from
+d_obtain_root() too.
+
+What the warning is supposed to catch is a walk that ends at a
+disconnected dentry, i.e., exportfs_decode_fh_raw() handing us a
+directory that reconnect_path() didn't connect. The root of the
+superblock and every root from d_obtain_root() are fine. So only warn if
+the walk ends at a dentry with DCACHE_DISCONNECTED.
+
+Not warning for superblocks with SB_I_MULTIROOT would work for nfs but
+nilfs2 and ceph would have to raise it as well and then path_connected()
+would call is_subdir() for every ".." on them.
+
+Fixes: 620c266f3949 ("fhandle: relax open_by_handle_at() permission checks")
+Cc: stable@vger.kernel.org
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 7d7a30aa59b5815446466dfaa61145dfc68e12e8)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fhandle.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/fs/fhandle.c b/fs/fhandle.c
+index f8829231e3d75..ba0839e9ce514 100644
+--- a/fs/fhandle.c
++++ b/fs/fhandle.c
+@@ -254,10 +254,11 @@ static int vfs_dentry_acceptable(void *context, struct dentry *dentry)
+ 	/*
+ 	 * exportfs_decode_fh_raw() does not call acceptable() callback with
+ 	 * a disconnected directory dentry, so we should have reached either
+-	 * mount fd directory or sb root.
++	 * mount fd directory or a root that isn't disconnected. That's the sb
++	 * root or another root from d_obtain_root().
+ 	 */
+ 	if (ctx->fh_flags & EXPORT_FH_DIR_ONLY)
+-		WARN_ON_ONCE(d != root && d != root->d_sb->s_root);
++		WARN_ON_ONCE(d != root && (d->d_flags & DCACHE_DISCONNECTED));
+ 	dput(d);
+ 	return retval;
+ }
+-- 
+2.47.3
+
