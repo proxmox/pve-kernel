@@ -33,11 +33,11 @@ binary-arch:
 		echo "No signature for image 'vmlinuz-$(KERNEL_VERSION)' found in '$(SIGNATURE_DIR)'"; \
 		false; \
 	fi
-	mkdir -p $(PACKAGE_DIR)/lib/modules/$(KERNEL_VERSION)
-	rsync -ar /lib/modules/$(KERNEL_VERSION)/ $(PACKAGE_DIR)/lib/modules/$(KERNEL_VERSION)/
-	mkdir -p $(PACKAGE_DIR)/lib/modprobe.d/
-	cp /lib/modprobe.d/blacklist_$(IMAGE_PACKAGE_NAME).conf $(PACKAGE_DIR)/lib/modprobe.d/
-	cp /lib/modprobe.d/proxmox_prevent_autoload_$(IMAGE_PACKAGE_NAME).conf $(PACKAGE_DIR)/lib/modprobe.d/
+	mkdir -p $(PACKAGE_DIR)/usr/lib/modules/$(KERNEL_VERSION)
+	rsync -ar /usr/lib/modules/$(KERNEL_VERSION)/ $(PACKAGE_DIR)/usr/lib/modules/$(KERNEL_VERSION)/
+	mkdir -p $(PACKAGE_DIR)/usr/lib/modprobe.d/
+	cp /usr/lib/modprobe.d/blacklist_$(IMAGE_PACKAGE_NAME).conf $(PACKAGE_DIR)/usr/lib/modprobe.d/
+	cp /usr/lib/modprobe.d/proxmox_prevent_autoload_$(IMAGE_PACKAGE_NAME).conf $(PACKAGE_DIR)/usr/lib/modprobe.d/
 	dh_install
 	dh_installchangelogs
 	dh_installdocs -A debian/copyright debian/SOURCE
