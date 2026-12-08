@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antonio Quartulli <antonio@mandelbit.com>
+Date: Sat, 14 Nov 2026 00:28:41 +0100
+Subject: [PATCH] tun: complete the zerocopy buffer of packets consumed by XDP
+
+When vhost-net passes a zerocopy buffer that tun_get_user() does not use,
+because the packet spans too many pages, the packet is copied and the
+buffer completed. If the copy goes through build_skb() and native XDP
+consumes the packet (DROP, TX or REDIRECT), tun_get_user() returns
+without completing it: vhost-net never gets the descriptor back, and
+closing the vhost-net device then blocks forever.
+
+Complete it in that case too, as copied.
+
+Reproducer: vhost-net with experimental_zcopytx=1 on a tap device with a
+native XDP_DROP program; send one 806-byte packet as 40 descriptors, each
+in its own page. The descriptor is never returned and close() of the
+vhost-net fd does not return. With the patch it is returned.
+
+Tested in an x86-64 VM with the reproducer and the tun kselftest.
+
+Found by the Sashiko AI review bot, as a pre-existing issue while
+reviewing an unrelated tun patch, and confirmed with the reproducer.
+
+Link: https://sashiko.dev/#/bug/linux-f9997fb6-303f-41d6-93e2-60c392b1856f
+Fixes: 761876c857cb ("tap: XDP support")
+Signed-off-by: Antonio Quartulli <antonio@mandelbit.com>
+Link: https://patch.msgid.link/20261113232843.2338734-1-antonio@mandelbit.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 3896ae4adf5ffc11ffd0f7f42c3923e8dc195e75)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tun.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/tun.c b/drivers/net/tun.c
+index f598765e9fef2..a8eee140ff218 100644
+--- a/drivers/net/tun.c
++++ b/drivers/net/tun.c
+@@ -1798,8 +1798,15 @@ static ssize_t tun_get_user(struct tun_struct *tun, struct tun_file *tfile,
+ 		err = PTR_ERR_OR_ZERO(skb);
+ 		if (err)
+ 			goto drop;
+-		if (!skb)
++		if (!skb) {
++			/* consumed by XDP, after copying */
++			if (msg_control) {
++				struct ubuf_info *uarg = msg_control;
++
++				uarg->ops->complete(NULL, uarg, false);
++			}
+ 			return total_len;
++		}
+ 	} else {
+ 		if (!zerocopy) {
+ 			copylen = len;
+-- 
+2.47.3
+

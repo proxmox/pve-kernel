@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jingxuan Xie <jingxuanxie@deeproute.ai>
+Date: Wed, 18 Nov 2026 13:54:43 +0000
+Subject: [PATCH] af_packet: avoid waiting for TPACKET_V3 copies at retirement
+
+TPACKET_V3 retires a full or expired block while holding
+sk_receive_queue.lock. prb_retire_current_block() takes
+blk_fill_in_prog_lock for write to wait for in-flight skb_copy_bits()
+before publishing the block.
+
+On PREEMPT_RT a read lock can be held by a task that has been
+preempted or is running on another CPU. The packet path or the
+retirement timer then blocks on the write lock while holding
+sk_receive_queue.lock, and the receive path resumes only after the
+copy completes. This was observed as a receive stall of hundreds of
+milliseconds in a PREEMPT_RT deployment; manual inspection found the
+same unconditional write_lock() in both the full-block and the timer
+retirement paths.
+
+Try to take the write lock without blocking on PREEMPT_RT. If a copy
+is still in progress, leave the current block and its metadata
+untouched:
+
+- the retirement timer re-arms itself and retries after the configured
+  interval;
+
+- packet allocation returns NULL, so tpacket_rcv() drops this capture
+  record and accounts it in tp_drops, while the original packet remains
+  in the network stack;
+
+- a later packet can retire the block once the copier has finished.
+
+Do not dispatch the next block while the current block is still open.
+The existing lock order and completion ordering are preserved, and no
+new state or worker is introduced. The trade-off is a higher capture
+drop rate while a copy is in progress; original traffic is unaffected.
+
+Non-PREEMPT_RT kernels keep the unconditional write_lock(): there
+read_lock() disables preemption, so the writer only waits for the copy
+to finish, not for a scheduled-out task to run again.
+
+The stall was reproduced on QEMU arm64 SMP PREEMPT_RT by delaying a
+copier after frame reservation: without this change the next sender
+blocks until the copier is released, with this change only that
+capture record is dropped.
+
+Fixes: 632ca50f2cbd ("af_packet: TPACKET_V3: replace busy-wait loop")
+Signed-off-by: Jingxuan Xie <jingxuanxie@deeproute.ai>
+Reviewed-by: Willem de Bruijn <willemb@google.com>
+Link: https://patch.msgid.link/20261118135443.24767-1-jingxuanxie@deeproute.ai
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit d7f2d9b6c7d0ff0af7d19d889810d35dfe07da90)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/packet/af_packet.c | 40 ++++++++++++++++++++++++++++++----------
+ 1 file changed, 30 insertions(+), 10 deletions(-)
+
+diff --git a/net/packet/af_packet.c b/net/packet/af_packet.c
+index df6a151fae324..115ab5ccf991d 100644
+--- a/net/packet/af_packet.c
++++ b/net/packet/af_packet.c
+@@ -199,7 +199,7 @@ static void packet_increment_head(struct packet_ring_buffer *buff);
+ static int prb_curr_blk_in_use(struct tpacket_block_desc *);
+ static void *prb_dispatch_next_block(struct tpacket_kbdq_core *,
+ 			struct packet_sock *);
+-static void prb_retire_current_block(struct tpacket_kbdq_core *,
++static bool prb_retire_current_block(struct tpacket_kbdq_core *,
+ 		struct packet_sock *, unsigned int status);
+ static int prb_queue_frozen(struct tpacket_kbdq_core *);
+ static void prb_open_block(struct tpacket_kbdq_core *,
+@@ -668,6 +668,24 @@ static void init_prb_bdqc(struct packet_sock *po,
+ 	prb_open_block(p1, pbd);
+ }
+ 
++/*
++ * Wait for an in-flight skb_copy_bits() before retiring the current block.
++ * On PREEMPT_RT the read lock can be held by a task that has been preempted
++ * or is running on another CPU, so do not block while holding
++ * sk_receive_queue.lock; return false and let the caller retry.
++ */
++static bool prb_wait_for_copy_bits(struct tpacket_kbdq_core *pkc)
++{
++	if (IS_ENABLED(CONFIG_PREEMPT_RT)) {
++		if (!write_trylock(&pkc->blk_fill_in_prog_lock))
++			return false;
++	} else {
++		write_lock(&pkc->blk_fill_in_prog_lock);
++	}
++	write_unlock(&pkc->blk_fill_in_prog_lock);
++	return true;
++}
++
+ /*
+  * With a 1MB block-size, on a 1Gbps line, it will take
+  * i) ~8 ms to fill a block + ii) memcpy etc.
+@@ -702,9 +720,9 @@ static enum hrtimer_restart prb_retire_rx_blk_timer_expired(struct hrtimer *t)
+ 	 *
+ 	 */
+ 	if (BLOCK_NUM_PKTS(pbd)) {
+-		/* Waiting for skb_copy_bits to finish... */
+-		write_lock(&pkc->blk_fill_in_prog_lock);
+-		write_unlock(&pkc->blk_fill_in_prog_lock);
++		/* Retry later if a packet copy is still in progress. */
++		if (!prb_wait_for_copy_bits(pkc))
++			goto refresh_timer;
+ 	}
+ 
+ 	if (!frozen) {
+@@ -729,6 +747,7 @@ static enum hrtimer_restart prb_retire_rx_blk_timer_expired(struct hrtimer *t)
+ 		}
+ 	}
+ 
++refresh_timer:
+ 	hrtimer_forward_now(&pkc->retire_blk_timer, pkc->interval_ktime);
+ 	spin_unlock(&po->sk.sk_receive_queue.lock);
+ 	return HRTIMER_RESTART;
+@@ -937,7 +956,7 @@ static void *prb_dispatch_next_block(struct tpacket_kbdq_core *pkc,
+ 	return (void *)pkc->nxt_offset;
+ }
+ 
+-static void prb_retire_current_block(struct tpacket_kbdq_core *pkc,
++static bool prb_retire_current_block(struct tpacket_kbdq_core *pkc,
+ 		struct packet_sock *po, unsigned int status)
+ {
+ 	struct tpacket_block_desc *pbd = GET_CURR_PBLOCK_DESC_FROM_CORE(pkc);
+@@ -954,13 +973,13 @@ static void prb_retire_current_block(struct tpacket_kbdq_core *pkc,
+ 		 * the timer-handler already handled this case.
+ 		 */
+ 		if (!(status & TP_STATUS_BLK_TMO)) {
+-			/* Waiting for skb_copy_bits to finish... */
+-			write_lock(&pkc->blk_fill_in_prog_lock);
+-			write_unlock(&pkc->blk_fill_in_prog_lock);
++			/* Do not wait for copies while holding the queue lock. */
++			if (!prb_wait_for_copy_bits(pkc))
++				return false;
+ 		}
+ 		prb_close_block(pkc, pbd, po, status);
+-		return;
+ 	}
++	return true;
+ }
+ 
+ static int prb_curr_blk_in_use(struct tpacket_block_desc *pbd)
+@@ -1088,7 +1107,8 @@ static void *__packet_lookup_frame_in_block(struct packet_sock *po,
+ 	}
+ 
+ 	/* Ok, close the current block */
+-	prb_retire_current_block(pkc, po, 0);
++	if (!prb_retire_current_block(pkc, po, 0))
++		return NULL;
+ 
+ 	/* Now, try to dispatch the next block */
+ 	curr = (char *)prb_dispatch_next_block(pkc, po);
+-- 
+2.47.3
+

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yevgeny Kliteynik <kliteyn@nvidia.com>
+Date: Wed, 18 Nov 2026 19:32:26 +0200
+Subject: [PATCH] net/mlx5: HWS, Handle NULL in vport destination action
+ creation
+
+mlx5hws_action_create_dest_vport() can return NULL. If this
+happens, xa_insert() will insert a NULL entry into the xarray.
+The next mlx5hws_action_create_dest_vport() failure will try to
+insert NULL again, but xa_insert() will return -EBUSY, because
+we already have NULL entry. In such case the code will go into
+error flow of action creation, and eventually will cause NULL
+dereference at hws_action_destroy_hws().
+
+The issue was discovered by code inspection.
+
+Fixes: 8e2e08a6d1e0 ("net/mlx5: fs, add support for dest vport HWS action")
+Signed-off-by: Yevgeny Kliteynik <kliteyn@nvidia.com>
+Signed-off-by: Alex Vesker <valex@nvidia.com>
+Reviewed-by: Erez Shitrit <erezsh@nvidia.com>
+Signed-off-by: Tariq Toukan <tariqt@nvidia.com>
+Link: https://patch.msgid.link/20261118173227.1957670-2-tariqt@nvidia.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit c0ec15a586556c11583d8e336c3963c231c379c3)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/mellanox/mlx5/core/steering/hws/fs_hws.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx5/core/steering/hws/fs_hws.c b/drivers/net/ethernet/mellanox/mlx5/core/steering/hws/fs_hws.c
+index 54761754e6577..cd520574df895 100644
+--- a/drivers/net/ethernet/mellanox/mlx5/core/steering/hws/fs_hws.c
++++ b/drivers/net/ethernet/mellanox/mlx5/core/steering/hws/fs_hws.c
+@@ -439,6 +439,8 @@ mlx5_fs_get_dest_action_vport(struct mlx5_fs_hws_context *fs_ctx,
+ 
+ 	dest = mlx5hws_action_create_dest_vport(ctx, vport_num,	vhca_id_valid,
+ 						dest_attr->vport.vhca_id, flags);
++	if (!dest)
++		return NULL;
+ 
+ 	err = xa_insert(dests_xa, idx, dest, GFP_KERNEL);
+ 	if (err) {
+-- 
+2.47.3
+

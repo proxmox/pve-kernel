@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gal Pressman <gal@nvidia.com>
+Date: Wed, 18 Nov 2026 16:36:53 +0200
+Subject: [PATCH] net/mlx5e: Release FIB event work flows before dropping RTNL
+
+The FIB event work, neigh update work and the neigh stats work all use
+flow->tmp_list to hold the encap flows they work on, while RTNL is what
+keeps them from using it at the same time.
+
+mlx5e_tc_fib_event_work() drops RTNL before it is done with its list.
+A neigh work can then take the same flows while the FIB work is still
+walking them, and the two overwrite each other's list.
+
+Release the flow list before dropping RTNL.
+
+The issue was hit once in our regression testing (OVS connection
+tracking with the VXLAN endpoint on a VF, KASAN build):
+  BUG: KASAN: stack-out-of-bounds in mlx5e_flow_put+0x23/0x80 [mlx5_core]
+  Write of size 4 at addr ffff8881226d7b20 by task kworker/u40:1/20171
+  Workqueue: mlx5e mlx5e_tc_fib_event_work [mlx5_core]
+  Call Trace:
+   mlx5e_flow_put+0x23/0x80 [mlx5_core]
+   mlx5e_put_flow_list+0x82/0xe0 [mlx5_core]
+   mlx5e_tc_fib_event_work+0x704/0x1fb0 [mlx5_core]
+   process_one_work+0x8df/0x1660
+
+The race was also reproduced with an msleep() inserted between
+rtnl_unlock() and mlx5e_put_flow_list() to widen the window, a VXLAN
+encap rule whose endpoint IP is on a VF, and route churn on the endpoint
+address.
+
+Fixes: 8914add2c9e5 ("net/mlx5e: Handle FIB events to update tunnel endpoint device")
+Signed-off-by: Gal Pressman <gal@nvidia.com>
+Reviewed-by: Jianbo Liu <jianbol@nvidia.com>
+Signed-off-by: Tariq Toukan <tariqt@nvidia.com>
+Link: https://patch.msgid.link/20261118143653.1915247-1-tariqt@nvidia.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit bfccb4e44e4725270ccef366078d7b6063920ff3)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/mellanox/mlx5/core/en/tc_tun_encap.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx5/core/en/tc_tun_encap.c b/drivers/net/ethernet/mellanox/mlx5/core/en/tc_tun_encap.c
+index bfd401bee9e87..214ebc52daecb 100644
+--- a/drivers/net/ethernet/mellanox/mlx5/core/en/tc_tun_encap.c
++++ b/drivers/net/ethernet/mellanox/mlx5/core/en/tc_tun_encap.c
+@@ -1721,9 +1721,9 @@ static void mlx5e_tc_fib_event_work(struct work_struct *work)
+ 		r->flags |= MLX5E_ROUTE_ENTRY_VALID;
+ out:
+ 	mutex_unlock(&esw->offloads.encap_tbl_lock);
+-	rtnl_unlock();
+-
+ 	mlx5e_put_flow_list(priv, &flow_list);
++	rtnl_unlock();
++
+ 	mlx5e_route_put(priv, event_data->r);
+ 	dev_put(event_data->ul_dev);
+ 	kfree(event_data);
+-- 
+2.47.3
+

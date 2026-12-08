@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Axel Mierczuk <axel.mierczuk@1password.com>
+Date: Thu, 3 Dec 2026 22:46:38 -0500
+Subject: [PATCH] ipvs: skip cport 0 connections in ip_vs_conn_out_get()
+
+[ Upstream commit 5c8d6e2596e0935e2ace0b94e86ffb99e8434cd9 ]
+
+ip_vs_conn_out_get() does not filter templates. A template with
+cport 0 is matched by a packet sent to client port 0 that traverses
+the out hook, and handle_response() then runs ip_vs_set_state() and
+the timeout update on a connection that must never see packets. A
+backup server receives such templates over the unauthenticated sync
+protocol. An ordinary connection scheduled for a client that uses
+source port 0 has cport 0 as well and is matched the same way.
+
+Apply the rule used by __ip_vs_conn_in_get(): a lookup for client
+port 0 matches only connections flagged IP_VS_CONN_F_NO_CPORT, which
+still wait for their cport, and a lookup for a nonzero client port
+matches only connections without this flag. Test p->vport, which was
+already compared with cp->cport, instead of reading cp->cport again.
+
+ip_vs_ftp_out() relies on the first case: it looks up the data
+connection with client port 0 to find the IP_VS_CONN_F_NO_CPORT entry
+created for an earlier PASV or EPSV reply. That lookup keeps working.
+
+Fixes: 1da177e4c3f4 ("Linux-2.6.12-rc2")
+Cc: stable@vger.kernel.org
+Suggested-by: Julian Anastasov <ja@ssi.bg>
+Signed-off-by: Axel Mierczuk <axel.mierczuk@1password.com>
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+[ sashal: Adjusted the match in ip_vs_conn_out_get() by adding the new NO_CPORT condition to the tree's existing flat if, since the nested-if context in the original patch did not apply. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit bf8e5fbc5d73fb5899b7eaae2383135dad1eb998)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/netfilter/ipvs/ip_vs_conn.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/net/netfilter/ipvs/ip_vs_conn.c b/net/netfilter/ipvs/ip_vs_conn.c
+index d1fce1bcdf6fb..bf1503f5ef546 100644
+--- a/net/netfilter/ipvs/ip_vs_conn.c
++++ b/net/netfilter/ipvs/ip_vs_conn.c
+@@ -426,6 +426,8 @@ struct ip_vs_conn *ip_vs_conn_out_get(const struct ip_vs_conn_param *p)
+ 		if (p->cport == sport && cp->af == p->af &&
+ 		    ip_vs_addr_equal(p->af, p->vaddr, &cp->caddr) &&
+ 		    ip_vs_addr_equal(p->af, p->caddr, saddr) &&
++		    (!p->vport ^
++		     (!(cp->flags & IP_VS_CONN_F_NO_CPORT))) &&
+ 		    p->protocol == cp->protocol &&
+ 		    cp->ipvs == p->ipvs) {
+ 			if (!__ip_vs_conn_get(cp))
+-- 
+2.47.3
+

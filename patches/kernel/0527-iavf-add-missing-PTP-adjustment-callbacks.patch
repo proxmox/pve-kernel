@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xuanqiang Luo <luoxuanqiang@kylinos.cn>
+Date: Thu, 12 Nov 2026 16:46:00 -0800
+Subject: [PATCH] iavf: add missing PTP adjustment callbacks
+
+The PTP hardware clock documentation requires drivers to implement all
+callbacks and return -EOPNOTSUPP for unsupported features.
+
+The iavf driver registers a PHC without adjtime or adjfine callbacks.
+A userspace clock_adjtime(2) request reaches ptp_clock_adjtime(), where
+ADJ_SETOFFSET calls adjtime and ADJ_FREQUENCY calls adjfine. The missing
+callbacks can therefore cause a NULL dereference.
+
+Provide both callbacks and return -EOPNOTSUPP for the unsupported
+operations.
+
+Fixes: d734223b2f0d ("iavf: add initial framework for registering PTP clock")
+Link: https://docs.kernel.org/driver-api/ptp.html#writing-clock-drivers
+Link: https://lore.kernel.org/all/20260826101004.100979-1-xuanqiang.luo@linux.dev/
+Cc: stable@vger.kernel.org
+Signed-off-by: Xuanqiang Luo <luoxuanqiang@kylinos.cn>
+Reviewed-by: Vadim Fedorenko <vadim.fedorenko@linux.dev>
+Acked-by: Jacob Keller <jacob.e.keller@intel.com>
+Tested-by: Rafal Romanowski <rafal.romanowski@intel.com>
+Signed-off-by: Tony Nguyen <anthony.l.nguyen@intel.com>
+Link: https://patch.msgid.link/20261113004602.129864-7-anthony.l.nguyen@intel.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit adbc4d0fff640541d7071421ac59dbd70da33b18)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/iavf/iavf_ptp.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_ptp.c b/drivers/net/ethernet/intel/iavf/iavf_ptp.c
+index 87b97e09df14a..fcb273828bc1b 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf_ptp.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_ptp.c
+@@ -252,6 +252,16 @@ static int iavf_ptp_gettimex64(struct ptp_clock_info *info,
+ 	return iavf_read_phc_indirect(adapter, ts, sts);
+ }
+ 
++static int iavf_ptp_adjfine(struct ptp_clock_info *info, long scaled_ppm)
++{
++	return -EOPNOTSUPP;
++}
++
++static int iavf_ptp_adjtime(struct ptp_clock_info *info, s64 delta)
++{
++	return -EOPNOTSUPP;
++}
++
+ static int iavf_ptp_settime64(struct ptp_clock_info *info,
+ 			      const struct timespec64 *ts)
+ {
+@@ -326,6 +336,8 @@ static int iavf_ptp_register_clock(struct iavf_adapter *adapter)
+ 		 KBUILD_MODNAME, dev_name(dev));
+ 	ptp_info->owner = THIS_MODULE;
+ 	ptp_info->gettimex64 = iavf_ptp_gettimex64;
++	ptp_info->adjfine = iavf_ptp_adjfine;
++	ptp_info->adjtime = iavf_ptp_adjtime;
+ 	ptp_info->settime64 = iavf_ptp_settime64;
+ 	ptp_info->do_aux_work = iavf_ptp_do_aux_work;
+ 
+-- 
+2.47.3
+

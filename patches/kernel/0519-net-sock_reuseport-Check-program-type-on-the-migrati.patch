@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shihuang Liu <shlomojune6@gmail.com>
+Date: Wed, 18 Nov 2026 23:35:41 +0800
+Subject: [PATCH] net: sock_reuseport: Check program type on the migration path
+
+A BPF_PROG_TYPE_SOCKET_FILTER program can be loaded with
+expected_attach_type set to BPF_SK_REUSEPORT_SELECT_OR_MIGRATE and
+attached to a SO_REUSEPORT TCP group.  Closing a listener that still
+has queued children then runs it with a struct sk_reuseport_kern
+context even though it was verified against struct sk_buff, which
+KASAN reports as a stack-out-of-bounds in ___bpf_prog_run().
+Reaching this without CAP_BPF requires
+kernel.unprivileged_bpf_disabled=0; with
+CONFIG_BPF_UNPRIV_DEFAULT_OFF=y, the Kconfig default, the sysctl
+starts at 2.
+
+reuseport_migrate_sock() decides from prog->expected_attach_type
+alone, a field user space sets that does not identify the program
+type.  Require BPF_PROG_TYPE_SK_REUSEPORT there and in
+reuseport_stop_listen_sock(); socket filters still work as
+selectors, so the selection path is unchanged.
+
+Fixes: d5e4ddaeb6ab ("bpf: Support socket migration by eBPF.")
+Signed-off-by: Shihuang Liu <shlomojune6@gmail.com>
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Acked-by: Jakub Kicinski <kuba@kernel.org>
+Link: https://patch.msgid.link/20261118153541.172499-1-shlomojune6@gmail.com
+(cherry picked from commit cbaaeff649b7aa09170cb31db001e5468c2726c0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/sock_reuseport.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/net/core/sock_reuseport.c b/net/core/sock_reuseport.c
+index 466c964a7caea..40e35e3a025da 100644
+--- a/net/core/sock_reuseport.c
++++ b/net/core/sock_reuseport.c
+@@ -460,6 +460,18 @@ void reuseport_detach_sock(struct sock *sk)
+ }
+ EXPORT_SYMBOL(reuseport_detach_sock);
+ 
++/*
++ * Only a BPF_PROG_TYPE_SK_REUSEPORT program is verified against
++ * struct sk_reuseport_kern, which is the context bpf_run_sk_reuseport()
++ * passes to it.  expected_attach_type is set by user space and does not
++ * identify the program type.
++ */
++static bool reuseport_is_migration_prog(const struct bpf_prog *prog)
++{
++	return prog && prog->type == BPF_PROG_TYPE_SK_REUSEPORT &&
++	       prog->expected_attach_type == BPF_SK_REUSEPORT_SELECT_OR_MIGRATE;
++}
++
+ void reuseport_stop_listen_sock(struct sock *sk)
+ {
+ 	if (sk->sk_protocol == IPPROTO_TCP) {
+@@ -474,7 +486,7 @@ void reuseport_stop_listen_sock(struct sock *sk)
+ 						 lockdep_is_held(&reuseport_lock));
+ 
+ 		if (READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_migrate_req) ||
+-		    (prog && prog->expected_attach_type == BPF_SK_REUSEPORT_SELECT_OR_MIGRATE)) {
++		    reuseport_is_migration_prog(prog)) {
+ 			/* Migration capable, move sk from the listening section
+ 			 * to the closed section.
+ 			 */
+@@ -644,7 +656,7 @@ struct sock *reuseport_migrate_sock(struct sock *sk,
+ 
+ 	hash = migrating_sk->sk_hash;
+ 	prog = rcu_dereference(reuse->prog);
+-	if (!prog || prog->expected_attach_type != BPF_SK_REUSEPORT_SELECT_OR_MIGRATE) {
++	if (!reuseport_is_migration_prog(prog)) {
+ 		if (READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_migrate_req))
+ 			goto select_by_hash;
+ 		goto failure;
+-- 
+2.47.3
+

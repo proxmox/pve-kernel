@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xuanqiang Luo <luoxuanqiang@kylinos.cn>
+Date: Thu, 12 Nov 2026 16:45:58 -0800
+Subject: [PATCH] iavf: fix QoS capabilities memory leak
+
+Commit 4c1a457cb8b0 ("iavf: add support to exchange qos capabilities")
+allocates adapter->qos_caps during probe, but iavf_remove() does not
+free it. This leaks the allocation whenever an iavf device is removed.
+
+Free adapter->qos_caps in iavf_remove().
+
+Fixes: 4c1a457cb8b0 ("iavf: add support to exchange qos capabilities")
+Cc: stable@vger.kernel.org
+Reviewed-by: Jedrzej Jagielski <jedrzej.jagielski@intel.com>
+Signed-off-by: Xuanqiang Luo <luoxuanqiang@kylinos.cn>
+Reviewed-by: Aleksandr Loktionov <aleksandr.loktionov@intel.com>
+Signed-off-by: Tony Nguyen <anthony.l.nguyen@intel.com>
+Link: https://patch.msgid.link/20261113004602.129864-5-anthony.l.nguyen@intel.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit 65f6ffb9001bf539aebd478798460477980b60c4)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/iavf/iavf_main.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_main.c b/drivers/net/ethernet/intel/iavf/iavf_main.c
+index 36e8a44e62593..3a48cb0fcebaa 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf_main.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_main.c
+@@ -5628,6 +5628,7 @@ static void iavf_remove(struct pci_dev *pdev)
+ 	iounmap(hw->hw_addr);
+ 	pci_release_regions(pdev);
+ 	kfree(adapter->vf_res);
++	kfree(adapter->qos_caps);
+ 	spin_lock_bh(&adapter->mac_vlan_list_lock);
+ 	/* If we got removed before an up/down sequence, we've got a filter
+ 	 * hanging out there that we need to get rid of.
+-- 
+2.47.3
+

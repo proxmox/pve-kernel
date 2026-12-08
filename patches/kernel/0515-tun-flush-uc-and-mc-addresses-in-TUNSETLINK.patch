@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Dumazet <edumazet@kernel.org>
+Date: Wed, 18 Nov 2026 13:54:43 +0100
+Subject: [PATCH] tun: flush uc and mc addresses in TUNSETLINK
+
+[ Upstream commit 5677cf0e039b3cabf79d5aa10facbdb54aea93c6 ]
+
+TUNSETLINK changes dev->type and dev->addr_len, but leaves
+dev->uc and dev->mc untouched.
+
+Entries added with the old addr_len stay in lists and rb-trees
+that are now searched and dumped with the new addr_len.
+
+When addr_len grows (eg ARPHRD_NONE -> ARPHRD_IP6GRE), dumps like
+/proc/net/dev_mcast and RTM_GETMULTICAST expose bytes of
+netdev_hw_addr that were never initialized.
+
+bonding and team already call dev_uc_flush() and dev_mc_flush()
+between NETDEV_PRE_TYPE_CHANGE and the type change. Do the same
+in tun, but only when addr_len changes: if it does not, existing
+entries are still valid and there is no reason to drop them.
+
+Fixes: cca8ea3b05c9 ("net: tun: set tun->dev->addr_len during TUNSETLINK processing")
+Link: https://lore.kernel.org/netdev/20261116024056.1274402-1-bsdhenrymartin@gmail.com/
+Signed-off-by: Eric Dumazet <edumazet@kernel.org>
+Reviewed-by: Willem de Bruijn <willemb@google.com>
+Link: https://patch.msgid.link/20261118125443.1137177-1-edumazet@kernel.org
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 5084b9044bcf0f97091757a2d08ae01c6dcf8812)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tun.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/tun.c b/drivers/net/tun.c
+index e985907e5c6f5..f598765e9fef2 100644
+--- a/drivers/net/tun.c
++++ b/drivers/net/tun.c
+@@ -3266,6 +3266,8 @@ static long __tun_chr_ioctl(struct file *file, unsigned int cmd,
+ 			   (unsigned short)arg == ARPHRD_6LOWPAN) {
+ 			ret = -EINVAL;
+ 		} else {
++			unsigned char addr_len = tun_get_addr_len(arg);
++
+ 			ret = call_netdevice_notifiers(NETDEV_PRE_TYPE_CHANGE,
+ 						       tun->dev);
+ 			ret = notifier_to_errno(ret);
+@@ -3274,8 +3276,13 @@ static long __tun_chr_ioctl(struct file *file, unsigned int cmd,
+ 					   "Refused to change device type\n");
+ 				break;
+ 			}
++			/* Addresses were added with the old dev->addr_len. */
++			if (addr_len != tun->dev->addr_len) {
++				dev_uc_flush(tun->dev);
++				dev_mc_flush(tun->dev);
++			}
+ 			tun->dev->type = (int) arg;
+-			tun->dev->addr_len = tun_get_addr_len(tun->dev->type);
++			tun->dev->addr_len = addr_len;
+ 			netif_info(tun, drv, tun->dev, "linktype set to %d\n",
+ 				   tun->dev->type);
+ 			call_netdevice_notifiers(NETDEV_POST_TYPE_CHANGE,
+-- 
+2.47.3
+

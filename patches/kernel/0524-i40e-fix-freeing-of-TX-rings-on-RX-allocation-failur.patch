@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Filip Balluch <fballuch@redhat.com>
+Date: Thu, 3 Dec 2026 22:16:12 -0500
+Subject: [PATCH] i40e: fix freeing of TX rings on RX allocation failure
+
+[ Upstream commit 4957f668681a2e1e2dab4731d75a2c53c6017319 ]
+
+When ethtool -G is used to change ring buffer sizes while the interface is
+up, i40e_set_ringparam() allocates temporary TX and RX rings. If the RX
+ring allocation fails, the error path at the free_tx label incorrectly
+calls i40e_free_tx_resources(vsi->tx_rings[i]), freeing the live TX rings
+instead of the temporary tx_rings[i].
+
+Since the interface is still up, the next TX completion interrupt causes
+i40e_clean_tx_irq() to dereference the freed ring descriptors, resulting in
+a NULL pointer dereference in IRQ context and a kernel panic.
+
+This can be reproduced on systems with Intel X710 NICs under memory
+pressure, where the second port's DMA allocation fails after the first port
+succeeds.
+
+Fix by freeing the temporary tx_rings[i] in the error path instead of
+the live vsi->tx_rings[i].
+
+Fixes: 74608d17fe29 ("i40e: add support for XDP_TX action")
+Signed-off-by: Filip Balluch <fballuch@redhat.com>
+Reviewed-by: Aleksandr Loktionov <aleksandr.loktionov@intel.com>
+Tested-by: Alexander Nowlin <alexander.nowlin@intel.com>
+Signed-off-by: Tony Nguyen <anthony.l.nguyen@intel.com>
+Link: https://patch.msgid.link/20261113004602.129864-3-anthony.l.nguyen@intel.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+Stable-dep-of: e3916fa03f4d ("i40e: avoid resetting BQL state when freeing temporary Tx rings in set_ringparam")
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 7b9a7bad39837f7f46e1f6b6c2b974ed4e2dc682)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/i40e/i40e_ethtool.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/intel/i40e/i40e_ethtool.c b/drivers/net/ethernet/intel/i40e/i40e_ethtool.c
+index 8c27f7ba4adc5..14b00eeeb9123 100644
+--- a/drivers/net/ethernet/intel/i40e/i40e_ethtool.c
++++ b/drivers/net/ethernet/intel/i40e/i40e_ethtool.c
+@@ -2249,7 +2249,7 @@ static int i40e_set_ringparam(struct net_device *netdev,
+ 	if (tx_rings) {
+ 		for (i = 0; i < tx_alloc_queue_pairs; i++) {
+ 			if (i40e_active_tx_ring_index(vsi, i))
+-				i40e_free_tx_resources(vsi->tx_rings[i]);
++				i40e_free_tx_resources(&tx_rings[i]);
+ 		}
+ 		kfree(tx_rings);
+ 		tx_rings = NULL;
+-- 
+2.47.3
+
