@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Tue, 3 Nov 2026 19:31:44 +0100
+Subject: [PATCH] mm/memfd: handle GUP pins more reliably when write-sealing
+
+memfd_wait_for_pins() detects GUP references by comparing a folio's
+actual refcount with its expected refcount. As spelled out by
+folio_expected_ref_count(), obtaining the expected refcount when there
+can be concurrent folio (un)mapping is racy.
+
+So it is possible that a changing folio mapcount can race with our
+check for GUP references, and F_SEAL_WRITE might succeed even if there
+are some, allowing file contents to be modified after sealing.
+
+For folios with a reliable pincount, detect FOLL_PIN references using
+folio_maybe_dma_pinned() before falling back to the refcount comparison.
+For small folios without that, the 1024 pinning BIAS makes it very hard
+(although not impossible) to misguide the refcount comparison.
+
+This improves FOLL_PIN detection for folios with a pincount. Handling
+FOLL_GET and small folios requires a more fundamental change.
+
+Fortunately, most interfaces that allow for GUP'ing such pages use
+FOLL_PIN, in particular interfaces using FOLL_LONGTERM. However, we
+still have some FOLL_GET leftovers ...
+
+Fixes: 05f65b5c7090 ("shm: wait for pins to be released when sealing")
+Cc: stable@vger.kernel.org
+Cc: Chris Mason <mason@kernel.org>
+Reviewed-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Link: https://patch.msgid.link/20261103-fixes_core_2-v1-1-f332954f1df4@kernel.org
+Reviewed-by: Lance Yang <lance.yang@linux.dev>
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+(cherry picked from commit d369ba5a46c65c54b94c94713ca1fb4ad6a87ebf)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ mm/memfd.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/mm/memfd.c b/mm/memfd.c
+index a931664725935..efeeae1e71a51 100644
+--- a/mm/memfd.c
++++ b/mm/memfd.c
+@@ -31,6 +31,13 @@
+ 
+ static bool memfd_folio_has_extra_refs(struct folio *folio)
+ {
++	/*
++	 * Use the precise pincount where available to avoid racy refcount
++	 * comparisons.
++	 */
++	if (folio_has_pincount(folio) && folio_maybe_dma_pinned(folio))
++		return true;
++
+ 	return folio_ref_count(folio) != folio_expected_ref_count(folio);
+ }
+ 
+-- 
+2.47.3
+

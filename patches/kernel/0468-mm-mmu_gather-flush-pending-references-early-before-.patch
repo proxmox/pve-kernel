@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Mon, 30 Nov 2026 13:06:26 +0000
+Subject: [PATCH] mm/mmu_gather: flush pending references early before the
+ folio limit
+
+commit 317bd7d28b248fd4d4e14614d7c30b17a36ef4d7 upstream.
+
+When a task zaps mappings (e.g., MADV_DONTNEED), it can drop the PT lock
+and defer dropping the folio references. In the meantime, page faults
+can refault pagecache folios, creating more references for the same
+folios. These deferred references can build up over multiple VMAs.
+
+Let's just request a flush after enqueueing folios whose refcount reached
+a certain threshold. Start flushing well before new references are refused,
+regardless of the caller's privileges.
+
+When returning "true" from __tlb_remove_folio_pages_size(), PTE zapping
+will flush the TLB before dropping the PT lock, but drop the references
+afterwards. Refaults can still race with that, but flushing early reduces
+the risk of letting others hit the limit.
+
+This is a temporary measure until we have something better.
+
+Reported-by: Chris Mason <mason@kernel.org>
+Fixes: 800d8c63b2e9 ("shmem: add huge pages support")
+Fixes: 99cb0dbd47a1 ("mm,thp: add read-only THP support for (non-shmem) FS")
+Fixes: 793917d997df ("mm/readahead: Add large folio readahead")
+Cc: stable@vger.kernel.org
+Reviewed-by: Jose A. Perez de Azpillaga <azpijr@gmail.com>
+Reviewed-by: Lance Yang <lance.yang@linux.dev>
+Reviewed-by: Pedro Falcato <pfalcato@suse.de>
+Link: https://patch.msgid.link/20261112-refcount_overflow_stable-v4-3-ad3deef0bd23@kernel.org
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+Signed-off-by: Pedro Falcato <pfalcato@suse.de>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 84e1b13832a5b501ac5699f238fbcdf29090716d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/asm-generic/tlb.h |  4 ++--
+ include/linux/mm.h        |  1 +
+ mm/memory.c               |  4 ++--
+ mm/mmu_gather.c           | 10 ++++++----
+ 4 files changed, 11 insertions(+), 8 deletions(-)
+
+diff --git a/include/asm-generic/tlb.h b/include/asm-generic/tlb.h
+index 659a1f7252a1f..4aadd57079a45 100644
+--- a/include/asm-generic/tlb.h
++++ b/include/asm-generic/tlb.h
+@@ -78,8 +78,8 @@
+  *  - __tlb_remove_folio_pages_size()
+  *
+  *    __tlb_remove_folio_pages_size() is the basic primitive that queues pages
+- *    for freeing. It will return a boolean indicating if the queue is (now)
+- *    full and a call to tlb_flush_mmu() is required.
++ *    for freeing. It returns true when a call to tlb_flush_mmu() is required,
++ *    either because the queue is full or a folio is near its refcount limit.
+  *
+  *    tlb_remove_page() and tlb_remove_page_size() imply the call to
+  *    tlb_flush_mmu() when required and has no return value.
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index 8773180585773..ae6a105413749 100644
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -1808,6 +1808,7 @@ vm_fault_t finish_fault(struct vm_fault *vmf);
+ /* Leave separate reserves for administrators and concurrent reference gains. */
+ #define FOLIO_REF_COUNT_LIMIT		(INT_MAX - (1U << 26))
+ #define FOLIO_REF_COUNT_ADMIN_LIMIT	(INT_MAX - (1U << 25))
++#define FOLIO_REF_COUNT_FLUSH_LIMIT	(INT_MAX - (1U << 27))
+ 
+ bool folio_ref_count_over_limit_slowpath(const struct folio *folio,
+ 		unsigned int ref_count);
+diff --git a/mm/memory.c b/mm/memory.c
+index 0716299a191c7..3e2e64473f87d 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -1991,8 +1991,8 @@ static unsigned long zap_pte_range(struct mmu_gather *tlb,
+ 	pte_unmap_unlock(start_pte, ptl);
+ 
+ 	/*
+-	 * If we forced a TLB flush (either due to running out of
+-	 * batch buffers or because we needed to flush dirty TLB
++	 * If we forced a TLB flush (either to release batched
++	 * references or because we needed to flush dirty TLB
+ 	 * entries before releasing the ptl), free the batched
+ 	 * memory too. Come back again if we didn't do everything.
+ 	 */
+diff --git a/mm/mmu_gather.c b/mm/mmu_gather.c
+index fe5b6a031717f..d241d6be6feef 100644
+--- a/mm/mmu_gather.c
++++ b/mm/mmu_gather.c
+@@ -179,10 +179,7 @@ static bool __tlb_remove_folio_pages_size(struct mmu_gather *tlb,
+ #endif
+ 
+ 	batch = tlb->active;
+-	/*
+-	 * Add the page and check if we are full. If so
+-	 * force a flush.
+-	 */
++	/* Add the pages before deciding whether we need to flush. */
+ 	if (likely(nr_pages == 1)) {
+ 		batch->encoded_pages[batch->nr++] = encode_page(page, flags);
+ 	} else {
+@@ -190,6 +187,11 @@ static bool __tlb_remove_folio_pages_size(struct mmu_gather *tlb,
+ 		batch->encoded_pages[batch->nr++] = encode_page(page, flags);
+ 		batch->encoded_pages[batch->nr++] = encode_nr_pages(nr_pages);
+ 	}
++	/* Flush pending references well before new references are refused. */
++	if (unlikely((unsigned int)folio_ref_count(page_folio(page)) >=
++		     FOLIO_REF_COUNT_FLUSH_LIMIT))
++		return true;
++
+ 	/*
+ 	 * Make sure that we can always add another "page" + "nr_pages",
+ 	 * requiring two entries instead of only a single one.
+-- 
+2.47.3
+
