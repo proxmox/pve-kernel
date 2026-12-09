@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linus Torvalds <torvalds@linux-foundation.org>
+Date: Mon, 7 Dec 2026 09:02:54 -0800
+Subject: [PATCH] fs: don't speculate past fd type checks
+
+This introduces a simpler 'verify_file()' interface for the common case
+of testing the file pointer type and return either the file or NULL.
+
+eventfd, pidfd, pipe, timerfd and signalfd all accept an fd of any type
+and check f_op before using private_data (or i_private for pidfs).  Do
+the check with verify_file() and only use the file it returns.
+
+eventfd_fget() is changed to match eventfd_ctx_fdget(), and now uses
+CLASS(fd) so that its error path doesn't need the unverified file.
+
+And a note on the pipe case: get_pipe_info() accepts two types - using
+verify_file() for each case and a regular ternary op to select the one
+that succeeds.  That's worth noting as a fine pattern: the regular
+conditional may well be mis-predicted, but when either side is safe,
+that doesn't matter.
+
+Signed-off-by: Linus Torvalds <torvalds@linux-foundation.org>
+(cherry picked from commit aa4de5963c8e3f956affefdc161aefe19f943659)
+[TL: adjust include/linux/file.h context without vfsdebug.h]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/eventfd.c         | 15 +++++++--------
+ fs/pidfs.c           |  3 ++-
+ fs/pipe.c            |  9 ++++++---
+ fs/signalfd.c        |  6 ++++--
+ fs/timerfd.c         | 12 ++++++++----
+ include/linux/file.h | 13 +++++++++++++
+ 6 files changed, 40 insertions(+), 18 deletions(-)
+
+diff --git a/fs/eventfd.c b/fs/eventfd.c
+index 9d33a02757d52..1c0839a24631e 100644
+--- a/fs/eventfd.c
++++ b/fs/eventfd.c
+@@ -322,17 +322,15 @@ static const struct file_operations eventfd_fops = {
+  */
+ struct file *eventfd_fget(int fd)
+ {
++	CLASS(fd, f)(fd);
+ 	struct file *file;
+ 
+-	file = fget(fd);
+-	if (!file)
++	if (fd_empty(f))
+ 		return ERR_PTR(-EBADF);
+-	if (file->f_op != &eventfd_fops) {
+-		fput(file);
++	file = verify_file(fd_file(f), &eventfd_fops);
++	if (!file)
+ 		return ERR_PTR(-EINVAL);
+-	}
+-
+-	return file;
++	return get_file(file);
+ }
+ EXPORT_SYMBOL_GPL(eventfd_fget);
+ 
+@@ -367,7 +365,8 @@ struct eventfd_ctx *eventfd_ctx_fileget(struct file *file)
+ {
+ 	struct eventfd_ctx *ctx;
+ 
+-	if (file->f_op != &eventfd_fops)
++	file = verify_file(file, &eventfd_fops);
++	if (!file)
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	ctx = file->private_data;
+diff --git a/fs/pidfs.c b/fs/pidfs.c
+index 57f8f783d000a..7988da7a8770b 100644
+--- a/fs/pidfs.c
++++ b/fs/pidfs.c
+@@ -699,7 +699,8 @@ static const struct file_operations pidfs_file_operations = {
+ 
+ struct pid *pidfd_pid(const struct file *file)
+ {
+-	if (file->f_op != &pidfs_file_operations)
++	file = verify_file(file, &pidfs_file_operations);
++	if (!file)
+ 		return ERR_PTR(-EBADF);
+ 	return file_inode(file)->i_private;
+ }
+diff --git a/fs/pipe.c b/fs/pipe.c
+index b7ce18c300af6..c33e59692a756 100644
+--- a/fs/pipe.c
++++ b/fs/pipe.c
+@@ -1415,11 +1415,14 @@ static long pipe_set_size(struct pipe_inode_info *pipe, unsigned int arg)
+  */
+ struct pipe_inode_info *get_pipe_info(struct file *file, bool for_splice)
+ {
+-	struct pipe_inode_info *pipe = file->private_data;
++	struct pipe_inode_info *pipe;
+ 
+-	if (!pipe)
++	file = verify_file(file, &pipefifo_fops) ?:
++	       verify_file(file, &pipeanon_fops);
++	if (!file)
+ 		return NULL;
+-	if (file->f_op != &pipefifo_fops && file->f_op != &pipeanon_fops)
++	pipe = file->private_data;
++	if (!pipe)
+ 		return NULL;
+ 	if (for_splice && pipe_has_watch_queue(pipe))
+ 		return NULL;
+diff --git a/fs/signalfd.c b/fs/signalfd.c
+index 22bc0870a824d..be2aa7bc36f66 100644
+--- a/fs/signalfd.c
++++ b/fs/signalfd.c
+@@ -295,13 +295,15 @@ static int do_signalfd4(int ufd, sigset_t *mask, int flags)
+ 		return fd;
+ 	} else {
+ 		struct signalfd_ctx *ctx;
++		struct file *file;
+ 
+ 		CLASS(fd, f)(ufd);
+ 		if (fd_empty(f))
+ 			return -EBADF;
+-		ctx = fd_file(f)->private_data;
+-		if (fd_file(f)->f_op != &signalfd_fops)
++		file = verify_file(fd_file(f), &signalfd_fops);
++		if (!file)
+ 			return -EINVAL;
++		ctx = file->private_data;
+ 		spin_lock_irq(&current->sighand->siglock);
+ 		ctx->sigmask = *mask;
+ 		spin_unlock_irq(&current->sighand->siglock);
+diff --git a/fs/timerfd.c b/fs/timerfd.c
+index 73104f36bcae0..0c6adbc99406d 100644
+--- a/fs/timerfd.c
++++ b/fs/timerfd.c
+@@ -445,6 +445,7 @@ static int do_timerfd_settime(int ufd, int flags,
+ 		struct itimerspec64 *old)
+ {
+ 	struct timerfd_ctx *ctx;
++	struct file *file;
+ 	int ret;
+ 
+ 	if ((flags & ~TFD_SETTIME_FLAGS) ||
+@@ -455,10 +456,11 @@ static int do_timerfd_settime(int ufd, int flags,
+ 	if (fd_empty(f))
+ 		return -EBADF;
+ 
+-	if (fd_file(f)->f_op != &timerfd_fops)
++	file = verify_file(fd_file(f), &timerfd_fops);
++	if (!file)
+ 		return -EINVAL;
+ 
+-	ctx = fd_file(f)->private_data;
++	ctx = file->private_data;
+ 
+ 	if (isalarm(ctx) && !capable(CAP_WAKE_ALARM))
+ 		return -EPERM;
+@@ -515,13 +517,15 @@ static int do_timerfd_settime(int ufd, int flags,
+ static int do_timerfd_gettime(int ufd, struct itimerspec64 *t)
+ {
+ 	struct timerfd_ctx *ctx;
++	struct file *file;
+ 	CLASS(fd, f)(ufd);
+ 
+ 	if (fd_empty(f))
+ 		return -EBADF;
+-	if (fd_file(f)->f_op != &timerfd_fops)
++	file = verify_file(fd_file(f), &timerfd_fops);
++	if (!file)
+ 		return -EINVAL;
+-	ctx = fd_file(f)->private_data;
++	ctx = file->private_data;
+ 
+ 	spin_lock_irq(&ctx->wqh.lock);
+ 	if (ctx->expired && ctx->tintv) {
+diff --git a/include/linux/file.h b/include/linux/file.h
+index 27484b444d315..b025b6065e5b8 100644
+--- a/include/linux/file.h
++++ b/include/linux/file.h
+@@ -12,6 +12,7 @@
+ #include <linux/errno.h>
+ #include <linux/cleanup.h>
+ #include <linux/err.h>
++#include <linux/nospec.h>
+ 
+ struct file;
+ 
+@@ -84,6 +85,18 @@ DEFINE_CLASS(fd, struct fd, fdput(_T), fdget(fd), int fd)
+ DEFINE_CLASS(fd_raw, struct fd, fdput(_T), fdget_raw(fd), int fd)
+ DEFINE_CLASS(fd_pos, struct fd, fdput_pos(_T), fdget_pos(fd), int fd)
+ 
++/*
++ * verify_file - @file if its file operations are @fops, NULL otherwise
++ *
++ * The check is a data dependency, not a branch, so the result is NULL
++ * even when the CPU speculates. Use it as 'file = verify_file(file, ops)'
++ * and only use the returned pointer afterwards: testing the result is
++ * fine, testing it and then using the original @file is not.
++ */
++#define verify_file(file, fops) ({					\
++	typeof(file) __vf_file = (file);				\
++	ternary_nospec_eq(__vf_file->f_op, fops, __vf_file, NULL); })
++
+ extern int f_dupfd(unsigned int from, struct file *file, unsigned flags);
+ extern int replace_fd(unsigned fd, struct file *file, unsigned flags);
+ extern void set_close_on_exec(unsigned int fd, int flag);
+-- 
+2.47.3
+

@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linus Torvalds <torvalds@linux-foundation.org>
+Date: Mon, 7 Dec 2026 11:37:04 -0800
+Subject: [PATCH] nospec: add ternary_nospec() and ternary_nospec_eq()
+
+These are primarily helpers for generating non-speculative comparisons
+for spectre-v1 style speculative type confusion, but are possibly also
+useful for preserving address dependencies (eg Mathieu's hazard pointer
+work or similar).
+
+We typically have a type check like 'file->f_op == &foo_fops' for
+verifying the type of a file before using it for various specialized
+purposes - often then using the 'file->private_data' pointer.
+
+When a conditional like that is mispredicted, the code speculatively
+uses that pointer as the wrong type (thus "speculative type confusion")
+and leaks information it shouldn't etc.
+
+Add helpers that do the check as a data dependency instead, typically
+using something like
+
+ 	return ternary_nospec_eq(file->f_op, &socket_file_ops,
+				 file->private_data, NULL);
+
+which returns either the file->private_data pointer or NULL depending on
+whether the file type matched or not.
+
+At that point, you can test the result, but now any speculative
+execution will either have a real socket (or pipe, or pidfs, or..) or
+will be using a NULL pointer.  It won't be using and exposing some other
+pointer value, in other words.
+
+While the "compare operation pointers" is a common pattern, it's not the
+only one.  So ternary_nospec_eq() takes anything '==' takes, as long as
+it fits in a native word.
+
+And if you only test a raw value against zero (typically checking a
+status bit or flag being set, or some other pointer being NULL), the
+'ternary_nospec()' is that simpler "test for nonzero" variant.
+
+The operation is otherwise modeled after the regular C ternary operator,
+with the obvious difference that both sides are always evaluated, and
+it's guaranteed to result in that non-speculative data dependency.
+
+The result type (and the type the equality comparison is done in) is
+also very intentionally made to be the same as the standard ternary
+operator, with the limitation that all arguments have to fit in the
+architecture word size in order to make it easy to have architectures
+able to override the low-level implementation.
+
+These generic versions use array_index_mask_nospec().  But architectures
+can provide their own __ternary_nospec() as a test and conditional move,
+and __ternary_nospec_eq() as a compare and conditional move.
+
+NOTE! The comment above ternary_nospec() says so, but it bears
+repeating: in order for the result be a proper data dependency, the
+_inputs_ have to be data dependencies too.  That's particularly true for
+the conditional value for ternary_nospec().
+
+Making the conditional to these ternary operations be a test that the
+compiler can see is nonsensical: if the compiler turns the condition
+itself into a conditional branch, you have now lost the whole point of
+doing the whole 'ternary_nospec()' operation.
+
+So never give ternary_nospec() a boolean conditional.  Give it the
+actual *value* you loaded from memory or computed with a masking
+operation, and want tested against zero.  Don't give it the test.
+
+Yes, the compiler _may_ turn simple logical tests and boolean operations
+into data dependencies, and the code _may_ end up working if you misuse
+it, but you have lost the plot if you make the first argument of
+'ternary_nospec()' be a conditional test rather than a value.
+
+The same is obviously true of all the arguments to 'ternary_nospec_eq()'
+interface too, although the naive use of that more "complex" interface
+is probably simpler because you are less likely to mis-use it when the
+equality test is explicit in the operation itself.
+
+So you typically then want to test the *result* of these operations.
+Once you have turned a pointer into a value you can trust, subsequent
+speculation is harmless,
+
+This is probably an easy mistake to make with ternary_nospec(): you
+might want to treat it as just a regular ternary op, and use a regular
+boolean expression as the input.  Don't.
+
+These are useful helpers for speculation issues (or to hide comparisons
+from the compiler), not magical fixes.
+
+Signed-off-by: Linus Torvalds <torvalds@linux-foundation.org>
+(cherry picked from commit b744b50f24320726694597ade66858f38efbef43)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/linux/nospec.h | 75 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+diff --git a/include/linux/nospec.h b/include/linux/nospec.h
+index 9f0af4f116d98..1316c16520c31 100644
+--- a/include/linux/nospec.h
++++ b/include/linux/nospec.h
+@@ -64,6 +64,81 @@ static inline unsigned long array_index_mask_nospec(unsigned long index,
+ 	(typeof(_i)) (_i & _mask);					\
+ })
+ 
++#define __nospec_ulong(x)	((__force unsigned long)(x))
++
++/*
++ * ternary_nospec - 'cond ? a : b' as a data dependency
++ *
++ * Unlike '?:', both @a and @b are always evaluated, and which one is
++ * returned does not depend on a branch the CPU could mispredict.
++ *
++ * @cond is tested for non-zero. It has to be a value, not a test the
++ * compiler can turn back into a branch: if it has seen the same test
++ * before (e.g. an earlier 'if'), it may fold @cond to a constant. Use
++ * ternary_nospec_eq() for equality tests.
++ *
++ * Architectures can provide __ternary_nospec() as a test and conditional
++ * move.
++ */
++#ifndef __ternary_nospec
++static __always_inline unsigned long __ternary_nospec(unsigned long cond,
++		unsigned long a, unsigned long b)
++{
++	/* ~0 if cond == 0, 0 otherwise */
++	unsigned long mask = array_index_mask_nospec(cond, 1);
++
++	return (a & ~mask) | (b & mask);
++}
++#endif
++
++#define ternary_nospec(cond, a, b) ({					\
++	BUILD_BUG_ON(sizeof(cond) > sizeof(long));			\
++	BUILD_BUG_ON(sizeof(a) > sizeof(long));				\
++	BUILD_BUG_ON(sizeof(b) > sizeof(long));				\
++	(__force typeof((cond) ? (a) : (b)))				\
++		__ternary_nospec(__nospec_ulong(cond),			\
++				 __nospec_ulong(a), __nospec_ulong(b)); })
++
++/*
++ * ternary_nospec_eq - '(x == y) ? eq : ne' as a data dependency
++ *
++ * @x and @y are anything '==' accepts, and are compared the same way. The
++ * main use is checking an object's type before treating it as such, e.g.:
++ *
++ *	return ternary_nospec_eq(file->f_op, &socket_file_ops,
++ *				 file->private_data, NULL);
++ *
++ * The caller then tests the returned value, never 'x == y' itself. If that
++ * test is mispredicted, the code that runs speculatively sees NULL rather
++ * than an object of some other type. An earlier 'x == y' test would also
++ * let the compiler use one for the other, losing the dependency.
++ *
++ * The generic version subtracts and uses __ternary_nospec(). Architectures
++ * can provide __ternary_nospec_eq() as a compare and conditional move,
++ * which needs no register for the difference.
++ */
++#ifndef __ternary_nospec_eq
++static __always_inline unsigned long __ternary_nospec_eq(unsigned long x,
++		unsigned long y, unsigned long eq, unsigned long ne)
++{
++	return __ternary_nospec(x - y, ne, eq);
++}
++#endif
++
++/* @v converted to the type 'x == y' compares in, then to unsigned long */
++#define __nospec_eq_arg(x, y, v) \
++	__nospec_ulong((__force typeof(1 ? (x) : (y)))(v))
++
++#define ternary_nospec_eq(x, y, eq, ne) ({				\
++	(void)sizeof((x) == (y));					\
++	BUILD_BUG_ON(sizeof(1 ? (x) : (y)) > sizeof(long));		\
++	BUILD_BUG_ON(sizeof(eq) > sizeof(long));			\
++	BUILD_BUG_ON(sizeof(ne) > sizeof(long));			\
++	(__force typeof(1 ? (eq) : (ne)))				\
++		__ternary_nospec_eq(__nospec_eq_arg(x, y, x),		\
++				    __nospec_eq_arg(x, y, y),		\
++				    __nospec_ulong(eq), __nospec_ulong(ne)); })
++
+ /* Speculation control prctl */
+ int arch_prctl_spec_ctrl_get(struct task_struct *task, unsigned long which);
+ int arch_prctl_spec_ctrl_set(struct task_struct *task, unsigned long which,
+-- 
+2.47.3
+

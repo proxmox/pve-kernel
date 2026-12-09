@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Linus Torvalds <torvalds@linux-foundation.org>
+Date: Mon, 7 Dec 2026 11:37:05 -0800
+Subject: [PATCH] x86/nospec: implement ternary_nospec() and
+ ternary_nospec_eq() with cmov
+
+Use TEST + CMOVNE and CMP + CMOVE instead of the generic cmp/sbb mask
+and and/or sequence.
+
+The compare clobbers neither input, so _eq() needs no register for the
+difference, and it takes an immediate for @y so that comparing against a
+known object needs no register for its address either.
+
+If CONFIG_X86_CMOV is not set (old 32-bit Pentium-class targets only),
+we keep using the generic version.
+
+Signed-off-by: Linus Torvalds <torvalds@linux-foundation.org>
+(cherry picked from commit 87ea563af75aff83b97417b9478ec828366076d5)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ arch/x86/include/asm/barrier.h | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/arch/x86/include/asm/barrier.h b/arch/x86/include/asm/barrier.h
+index 3e78bb76153ce..8446fd65166cb 100644
+--- a/arch/x86/include/asm/barrier.h
++++ b/arch/x86/include/asm/barrier.h
+@@ -44,6 +44,34 @@
+ 			:"cc");			\
+ 	__mask; })
+ 
++#ifdef CONFIG_X86_CMOV
++/* See ternary_nospec() */
++static __always_inline unsigned long __ternary_nospec(unsigned long cond,
++		unsigned long a, unsigned long b)
++{
++	asm("test %[cond],%[cond]\n\t"
++	    "cmovne %[a],%[b]"
++	    : [b] "+r" (b)
++	    : [cond] "r" (cond), [a] ASM_INPUT_RM (a)
++	    : "cc");
++	return b;
++}
++#define __ternary_nospec __ternary_nospec
++
++/* See ternary_nospec_eq() */
++static __always_inline unsigned long __ternary_nospec_eq(unsigned long x,
++		unsigned long y, unsigned long eq, unsigned long ne)
++{
++	asm("cmp %[y],%[x]\n\t"
++	    "cmove %[eq],%[ne]"
++	    : [ne] "+r" (ne)
++	    : [x] "r" (x), [y] "re" (y), [eq] ASM_INPUT_RM (eq)
++	    : "cc");
++	return ne;
++}
++#define __ternary_nospec_eq __ternary_nospec_eq
++#endif
++
+ /* Prevent speculative execution past this barrier. */
+ #define barrier_nospec() alternative("", "lfence", X86_FEATURE_LFENCE_RDTSC)
+ 
+-- 
+2.47.3
+
