@@ -1,3 +1,87 @@
+proxmox-kernel-7.0 (7.0.14-34) trixie; urgency=medium
+
+  * update sources to Ubuntu-7.0.0-51.51, incorporating the upstream stable
+    updates up to v7.3.5 and v6.18.64 with additional driver, subsystem, and
+    stability fixes beyond the security fixes already carried in earlier
+    releases.
+
+  * debian: install modules and modprobe.d files under /usr/lib in the
+    signing template to match the unsigned package on merged-/usr systems,
+    and skip postrm initrd and module-index cleanup while the kernel image
+    is still present (such as when replacing or purging an unsigned kernel
+    package after switching to a signed one).
+
+  * ata: drop the sata_inic162x driver for Initio 162x SATA controllers,
+    which upstream removed, as it could corrupt data.
+
+  * VFS, namespaces, filesystems: block unprivileged chroot escapes via user
+    namespace joins and shared NFSv2/NFSv3 mounts, harden socket, eventfd,
+    pidfd, pipe, signalfd, timerfd, inotify, and fanotify file-descriptor
+    type checks against Spectre-v1 speculative type confusion, prevent
+    unprivileged kernel warnings on multi-root NFSv3 and Ceph file handles,
+    fix mount inspection truncating long paths, restore daemon-owned POSIX
+    ACL checks on FUSE mounts, and fix an overlayfs memory leak
+    (CVE-2026-143051).
+
+  * KVM, arm64: bound LPI IDs during ITS table restore and GICv4 VMAPTI
+    mapping to prevent guest-controlled host out-of-bounds writes and
+    command queue hangs, add signal checks to ITS table restore, and
+    linearize vgic AP-list pruning to prevent guest-triggerable host
+    lockups.
+
+  * memory management: cap pagecache folio reference counts across mapping,
+    pipe splicing, GUP, and TLB batching to prevent reference-count
+    overflows (CVE-2026-143556, CVE-2026-143557, CVE-2026-143558,
+    CVE-2026-143559), and fix userfaultfd fork cleanup, memory-failure
+    locking, memfd write-sealing, and swapoff races (CVE-2026-143530,
+    CVE-2026-143565, CVE-2026-143566, CVE-2026-143569).
+
+  * storage, block, filesystems: fix an ext4 asynchronous direct-read
+    use-after-free, prevent 30-second NVMe poll timeouts on unaligned ext4
+    writes, stop buffered writes from resizing removed block devices,
+    restore 4 KiB reported block sizes on 512-byte sector disks, and fix
+    device-mapper, dm-raid, dm-cache, ublk, blk-iocost, btrfs, and XFS
+    issues (CVE-2026-143012, CVE-2026-143028, CVE-2026-143531,
+    CVE-2026-143622, CVE-2026-143665, CVE-2026-143719, CVE-2026-143720,
+    CVE-2026-143722, CVE-2026-143723, CVE-2026-143730).
+
+  * NVMe, SCSI, RDMA, network filesystems: fix NVMe multipath teardown and
+    NVMe target connection/I/O bugs, SCSI and Fibre Channel retry races,
+    RDMA SRP/SoftiWARP bounds and lifetime bugs, SMB client DFS bounds and
+    unmount hangs, and pNFS layout cancellation loops (CVE-2026-143039,
+    CVE-2026-143043, CVE-2026-143501, CVE-2026-143502, CVE-2026-143512,
+    CVE-2026-143513, CVE-2026-143514, CVE-2026-143515, CVE-2026-143516,
+    CVE-2026-143517, CVE-2026-143518, CVE-2026-143540, CVE-2026-143541,
+    CVE-2026-143542, CVE-2026-143551, CVE-2026-143552, CVE-2026-143554,
+    CVE-2026-143785, CVE-2026-143786, CVE-2026-145913).
+
+  * network, NIC drivers, BPF: fix network namespace teardown races, TCP
+    saved-SYN lifetime and IPv6 syncookie handling, TUN/XDP and AF_PACKET
+    bugs, Broadcom tg3, Mellanox mlx5, Intel i40e/iavf, IPVS, and 19 BPF
+    permission, verifier, and sockmap security fixes (CVE-2026-143128,
+    CVE-2026-143153, CVE-2026-143575, CVE-2026-143576, CVE-2026-143577,
+    CVE-2026-143578, CVE-2026-143589, CVE-2026-143590, CVE-2026-143591,
+    CVE-2026-143668, CVE-2026-143669, CVE-2026-143675, CVE-2026-143678,
+    CVE-2026-143680, CVE-2026-143681, CVE-2026-143682, CVE-2026-143683,
+    CVE-2026-143685, CVE-2026-143687, CVE-2026-143689, CVE-2026-143691,
+    CVE-2026-143692, CVE-2026-143693, CVE-2026-143694, CVE-2026-143697,
+    CVE-2026-143699, CVE-2026-143704, CVE-2026-143705, CVE-2026-143710,
+    CVE-2026-143717, CVE-2026-143718, CVE-2026-143731, CVE-2026-143734,
+    CVE-2026-143736, CVE-2026-143742, CVE-2026-143744, CVE-2026-143745,
+    CVE-2026-143752).
+
+  * tracing, virtualization, GPU: fix tracing locking and user-event
+    lifetime bugs, uprobes SRCU lease stalls, x86 kprobes jump-optimization
+    bounds, perf signal-trap queuing, AMD SEV-ES/SNP guest kexec crashes,
+    x86 EFI kexec table handling, arm64 GICv4 teardown, virtio-gpio bounds,
+    and i915, amdgpu, and drm/sched memory bugs (CVE-2026-143489,
+    CVE-2026-143493, CVE-2026-143494, CVE-2026-143495, CVE-2026-143496,
+    CVE-2026-143497, CVE-2026-143498, CVE-2026-143499, CVE-2026-143598,
+    CVE-2026-143612, CVE-2026-143654, CVE-2026-143661, CVE-2026-143674,
+    CVE-2026-143716, CVE-2026-145903).
+
+ -- Proxmox Support Team <support@proxmox.com>  Wed, 09 Dec 2026 10:59:42 +0100
+
 proxmox-kernel-7.0 (7.0.14-33) trixie; urgency=medium
 
   * KVM, x86: reset local APIC timer metadata on guest reset and INIT to
