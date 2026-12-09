@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Raghavendra Rao Ananta <rananta@google.com>
+Date: Tue, 24 Nov 2026 19:09:51 +0000
+Subject: [PATCH] KVM: arm64: vgic-its: Add signal checks in scan_its_table()
+
+During ITS table restore (KVM_DEV_ARM_ITS_RESTORE_TABLES), scan_its_table()
+walks guest RAM to restore Device Table Entries (DTEs) and Interrupt
+Translation Tables (ITTs) while holding kvm->lock, all vCPU mutexes,
+kvm->arch.config_lock, and its->its_lock.
+
+Because a guest can plant valid DTEs with num_eventid_bits = 16 (size = 15,
+or 65,536 EventIDs per device) pointing to zeroed/sparse ITT memory
+(!lpi_id), vgic_its_restore_ite() returns +1 for each unmapped entry. This
+forces scan_its_table() to scan up to 65,536 entries per device (up to
+4.30B reads for a 1-level flat table or 21.48B reads for a 2-level indirect
+table).
+
+Because scan_its_table() lacks signal checks, executing
+KVM_DEV_ARM_ITS_RESTORE_TABLES monopolizes the host CPU in kernel
+space for tens to hundreds of seconds.
+
+Fix this by checking signal_pending(current) at the start of the
+scan_its_table() loop to allow immediate cancellation (-EINTR) if a VMM
+timeout or termination signal arrives.
+
+Fixes: 920a7a8fa92a ("KVM: arm64: vgic-its: Add infrastructure for table lookup")
+Reported-by: Stefan Teodorescu <fane@google.com>
+Cc: stable@vger.kernel.org
+Signed-off-by: Raghavendra Rao Ananta <rananta@google.com>
+Signed-off-by: Damiano Melotti <melotti@google.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+(cherry picked from commit 0403edd7fc1c8d1263e179e85d0e987dcc838193)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ arch/arm64/kvm/vgic/vgic-its.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/arm64/kvm/vgic/vgic-its.c b/arch/arm64/kvm/vgic/vgic-its.c
+index 023d4960a04bc..678765c3262b8 100644
+--- a/arch/arm64/kvm/vgic/vgic-its.c
++++ b/arch/arm64/kvm/vgic/vgic-its.c
+@@ -2124,6 +2124,9 @@ static int scan_its_table(struct vgic_its *its, gpa_t base, int size, u32 esz,
+ 		int next_offset;
+ 		size_t byte_offset;
+ 
++		if (signal_pending(current))
++			return -EINTR;
++
+ 		ret = kvm_read_guest_lock(kvm, gpa, entry, esz);
+ 		if (ret)
+ 			return ret;
+-- 
+2.47.3
+
