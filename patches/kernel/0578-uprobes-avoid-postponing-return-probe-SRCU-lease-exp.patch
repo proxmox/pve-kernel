@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Avi Weiss <thnkslprpt@gmail.com>
+Date: Tue, 24 Nov 2026 11:12:52 +0200
+Subject: [PATCH] uprobes: avoid postponing return-probe SRCU lease expiration
+
+prepare_uretprobe() reprograms the per-task return-instance timer on every
+successfully installed return probe. If a traced outer function remains
+active while nested traced calls arrive more frequently than the timeout,
+the shared timer keeps moving forward and the outer instance can hold its
+SRCU read-side lease indefinitely. This delays unrelated synchronous uprobe
+unregister operations that wait for the same SRCU grace period.
+
+Keep the first pending expiry by arming the per-task timer only when it is
+not pending. prepare_uretprobe() is the only rearming producer for the
+current task's timer. Order return-instance publication before the pending
+check, and order the timer core's detach before the callback reads the
+return-instance list. These full barriers prevent both sides from missing
+an instance at the expiry boundary.
+
+Link: https://lore.kernel.org/all/20261124091252.567037-1-thnkslprpt@gmail.com/
+
+Fixes: dd1a7567784e ("uprobes: SRCU-protect uretprobe lifetime (with timeout)")
+Signed-off-by: Avi Weiss <thnkslprpt@gmail.com>
+Acked-by: Andrii Nakryiko <andrii@kernel.org>
+Reviewed-by: Oleg Nesterov <oleg@redhat.com>
+Signed-off-by: Masami Hiramatsu (Google) <mhiramat@kernel.org>
+(cherry picked from commit be4c8222d931dc63b69d242b843b44b46fa0b193)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/events/uprobes.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/events/uprobes.c b/kernel/events/uprobes.c
+index 922441894c08f..2c181e05239ab 100644
+--- a/kernel/events/uprobes.c
++++ b/kernel/events/uprobes.c
+@@ -2049,6 +2049,13 @@ static void ri_timer(struct timer_list *timer)
+ 	 */
+ 	raw_write_seqcount_begin(&utask->ri_seqcount);
+ 
++	/*
++	 * expire_timers() calls detach_timer() before invoking us.
++	 * Order its pending-state store before loading return_instances.
++	 * A publisher that saw the timer pending must be visible here.
++	 */
++	smp_mb();
++
+ 	for_each_ret_instance_rcu(ri, utask->return_instances)
+ 		hprobe_expire(&ri->hprobe, false);
+ 
+@@ -2297,7 +2304,16 @@ static void prepare_uretprobe(struct uprobe *uprobe, struct pt_regs *regs,
+ 	ri->next = utask->return_instances;
+ 	rcu_assign_pointer(utask->return_instances, ri);
+ 
+-	mod_timer(&utask->ri_timer, jiffies + RI_TIMER_PERIOD);
++	/*
++	 * Order the return-instance store before timer_pending() loads
++	 * the pending state. Either the callback sees this instance or
++	 * we rearm the timer.
++	 */
++	smp_mb();
++	if (!timer_pending(&utask->ri_timer)) {
++		utask->ri_timer.expires = jiffies + RI_TIMER_PERIOD;
++		add_timer(&utask->ri_timer);
++	}
+ 
+ 	return;
+ free:
+-- 
+2.47.3
+
