@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Christian=20G=C3=B6ttsche?= <cgzones@googlemail.com>
+Date: Mon, 9 Nov 2026 16:38:01 +0100
+Subject: [PATCH] selinux: do not cache permissive grants after enabling
+ enforcing mode
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+In permissive mode avc_denied() allows a denied access and records the
+grant in the AVC node via avc_update_node(AVC_CALLBACK_GRANT).  Enabling
+enforcing mode relies on the subsequent avc_ss_reset() to flush such
+grants.  The enforcing check and the node update are not atomic though:
+
+  CPU A (permissive check)     CPU B (setenforce 1)  CPU C (same access)
+  avc_denied()
+    enforcing_enabled() false
+                               enforcing_set(1)
+                               avc_flush()
+                                                     cache miss,
+                                                     avc_insert()
+    avc_update_node(GRANT)
+      finds the new node
+
+Toggling enforcing mode does not change the policy seqno, so the node
+inserted by CPU C has the same seqno as the decision CPU A checked, and
+the seqno check in avc_update_node() does not catch it.  The grant then
+stays cached in enforcing mode, and subsequent checks allow the access
+without a denial until the node is flushed or reclaimed.  The same
+applies to extended permission grants.
+
+Recheck the enforcing mode under the bucket lock before applying a
+grant, unless the domain is permissive.  avc_flush() takes every bucket
+lock after enforcing_set(), so an update that takes the lock after the
+flush of its bucket observes enforcing mode, while any grant applied
+before is removed by the flush.  The current access is still allowed,
+as it was checked before the switch; only the grant is not cached.
+
+Cc: stable@vger.kernel.org
+Fixes: 1da177e4c3f4 ("Linux-2.6.12-rc2")
+Signed-off-by: Christian Göttsche <cgzones@googlemail.com>
+Acked-by: Stephen Smalley <stephen.smalley.work@gmail.com>
+Signed-off-by: Paul Moore <paul@paul-moore.com>
+(cherry picked from commit 0d688f79f6753346ec04e2f2c5583e11a72f27d9)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/selinux/avc.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/security/selinux/avc.c b/security/selinux/avc.c
+index f43099bea10e6..8a575e2ac1829 100644
+--- a/security/selinux/avc.c
++++ b/security/selinux/avc.c
+@@ -868,6 +868,19 @@ static int avc_update_node(u32 event, u32 perms, u8 driver, u8 base_perm,
+ 		goto out_unlock;
+ 	}
+ 
++	/*
++	 * A grant made in permissive mode must not be cached once enforcing
++	 * mode is enabled.  A concurrent switch to enforcing mode can flush
++	 * the node checked by avc_denied(), after which a new node with the
++	 * same seqno can be inserted.  avc_flush() takes every bucket lock
++	 * after enforcing_set(), so checking again under the lock suffices.
++	 */
++	if (event == AVC_CALLBACK_GRANT && enforcing_enabled() &&
++	    !(orig->ae.avd.flags & AVD_FLAGS_PERMISSIVE)) {
++		avc_node_kill(node);
++		goto out_unlock;
++	}
++
+ 	/*
+ 	 * Copy and replace original node.
+ 	 */
+-- 
+2.47.3
+

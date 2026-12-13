@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Christian=20G=C3=B6ttsche?= <cgzones@googlemail.com>
+Date: Mon, 9 Nov 2026 16:37:59 +0100
+Subject: [PATCH] selinux: prevent stale AVC insertions after policy changes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A cache miss can compute a decision under the old policy and pass the
+latest_notif check in avc_insert(), then be delayed until after a policy
+change has flushed the AVC and updated latest_notif.  Inserting the old
+decision at that point allows subsequent cache hits to keep using the
+old permissions, including permissions revoked by the new policy.
+
+Keep security_compute_av() and avc_insert() in one RCU read-side
+critical section.  Both selinux_policy_commit() and security_set_bools()
+publish the new policy and wait for an RCU grace period before flushing
+the AVC.  This ensures that insertions based on the old policy finish
+before the flush.  The sequence-number check alone cannot provide that
+guarantee, even when it takes the notification lock.
+
+The insertion path uses nonblocking allocations and already runs under
+RCU when called from avc_has_extended_perms(), where the new read-side
+critical section simply nests within the existing one.
+
+Cc: stable@vger.kernel.org
+Fixes: 1da177e4c3f4 ("Linux-2.6.12-rc2")
+Signed-off-by: Christian Göttsche <cgzones@googlemail.com>
+Acked-by: Stephen Smalley <stephen.smalley.work@gmail.com>
+Signed-off-by: Paul Moore <paul@paul-moore.com>
+(cherry picked from commit de870d5d7396362b521d790cf4c0c70ba4c43d08)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/selinux/avc.c         | 7 +++++++
+ security/selinux/ss/services.c | 9 +++++++--
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/security/selinux/avc.c b/security/selinux/avc.c
+index 436b9af7b92c1..f43099bea10e6 100644
+--- a/security/selinux/avc.c
++++ b/security/selinux/avc.c
+@@ -989,8 +989,15 @@ static noinline void avc_compute_av(u32 ssid, u32 tsid, u16 tclass,
+ 				    struct avc_xperms_node *xp_node)
+ {
+ 	INIT_LIST_HEAD(&xp_node->xpd_head);
++	/*
++	 * Compute and insert under one RCU read lock: policy changes wait
++	 * for a grace period before flushing the AVC, so a decision based
++	 * on the old policy cannot be inserted after the flush.
++	 */
++	rcu_read_lock();
+ 	security_compute_av(ssid, tsid, tclass, avd, &xp_node->xp);
+ 	avc_insert(ssid, tsid, tclass, avd, xp_node);
++	rcu_read_unlock();
+ }
+ 
+ static noinline int avc_denied(u32 ssid, u32 tsid, u16 tclass, u32 requested,
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index 8a8c4dedb3316..203b308dfe6df 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -2285,7 +2285,10 @@ void selinux_policy_commit(struct selinux_load_state *load_state)
+ 		selinux_complete_init();
+ 	}
+ 
+-	/* Free the old policy */
++	/*
++	 * Free the old policy.  The grace period must also precede the AVC
++	 * flush (see avc_compute_av()); do not convert to call_rcu().
++	 */
+ 	synchronize_rcu();
+ 	selinux_policy_free(oldpolicy);
+ 	kfree(load_state->convert_data);
+@@ -3034,7 +3037,9 @@ int security_set_bools(u32 len, const int *values)
+ 	/*
+ 	 * Free the conditional portions of the old policydb
+ 	 * that were copied for the new policy, and the oldpolicy
+-	 * structure itself but not what it references.
++	 * structure itself but not what it references.  The grace
++	 * period must also precede the AVC flush (see avc_compute_av());
++	 * do not convert to call_rcu().
+ 	 */
+ 	synchronize_rcu();
+ 	selinux_policy_cond_free(oldpolicy);
+-- 
+2.47.3
+

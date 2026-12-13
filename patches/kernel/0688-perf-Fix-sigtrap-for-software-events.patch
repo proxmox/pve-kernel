@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peter Zijlstra <peterz@infradead.org>
+Date: Thu, 19 Nov 2026 09:51:01 +0000
+Subject: [PATCH] perf: Fix sigtrap for software events
+
+[ Upstream commit 38606d2911f7f2fe80388315da0c4a7fc98af0f8 ]
+
+perf_sigtrap() contains:
+
+	WARN_ON_ONCE(event->ctx->task != current)
+
+The warning assumes that an event's ctx->task always matches the task
+that ends up running the pending task_work. That assumption can be
+broken by the context fast-swap path.
+
+The failure sequence is:
+
+  1. A -> B switch, perf_event_context_sched_out() takes the fast path
+     and does WRITE_ONCE(ctx->task, next) / WRITE_ONCE(next_ctx->task, task).
+     An NMI then hits while the context is swapped, and
+     __perf_event_overflow() queues pending task_work on the *current*
+     task (A), even though the event now belongs to B's swapped-in
+     context view.
+
+  2. B -> A switch. Because A now has pending task_work,
+     nr_no_switch_fast is non-zero, so the slow path is taken and
+     ctx->task is *not* swapped back.
+
+  3. A returns to user mode, task_work runs perf_pending_task() ->
+     perf_sigtrap(), and event->ctx->task no longer equals current,
+     tripping the WARN_ON_ONCE().
+
+The nr_no_switch_fast bits hard rely on perf_pmu_disable() actually working. It
+turns out the software events do not implement the pmu::pmu_{dis,en}able()
+methods and generally ignore the state, making the above scenario worse in that
+an overflow can happen in the middle of swapping task contexts, making it
+impossible to reconstruct state.
+
+Ensure software and tracepoint events respect the disable state.
+
+Fixes: ca6c21327c6a ("perf: Fix missing SIGTRAPs")
+Fixes: c5d93d23a260 ("perf: Enqueue SIGTRAP always via task_work.")
+Reported-by: Tengda Wu <wutengda@huaweicloud.com>
+Signed-off-by: Peter Zijlstra (Intel) <peterz@infradead.org>
+Tested-by: Tengda Wu <wutengda@huaweicloud.com>
+Link: https://patch.msgid.link/20261125161342.GP2669272%40noisy.programming.kicks-ass.net
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 5a0463734a6be9dbc039cf5c052278e9a5641383)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/linux/perf_event.h |  1 +
+ kernel/events/core.c       | 12 ++++++++++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/include/linux/perf_event.h b/include/linux/perf_event.h
+index bc97b51a87ba7..148194c0d5132 100644
+--- a/include/linux/perf_event.h
++++ b/include/linux/perf_event.h
+@@ -1236,6 +1236,7 @@ extern const struct perf_event_attr *perf_event_attrs(struct perf_event *event);
+ extern void perf_event_print_debug(void);
+ extern void perf_pmu_disable(struct pmu *pmu);
+ extern void perf_pmu_enable(struct pmu *pmu);
++extern bool perf_pmu_enabled(struct pmu *pmu);
+ extern void perf_sched_cb_dec(struct pmu *pmu);
+ extern void perf_sched_cb_inc(struct pmu *pmu);
+ extern int perf_event_task_disable(void);
+diff --git a/kernel/events/core.c b/kernel/events/core.c
+index 30270ddc0b830..5c1f259551997 100644
+--- a/kernel/events/core.c
++++ b/kernel/events/core.c
+@@ -1362,6 +1362,12 @@ void perf_pmu_enable(struct pmu *pmu)
+ 		pmu->pmu_enable(pmu);
+ }
+ 
++bool perf_pmu_enabled(struct pmu *pmu)
++{
++	int *count = &this_cpc(pmu)->pmu_disable_count;
++	return *count == 0;
++}
++
+ static void perf_assert_pmu_disabled(struct pmu *pmu)
+ {
+ 	int *count = &this_cpc(pmu)->pmu_disable_count;
+@@ -10988,6 +10994,9 @@ static int perf_swevent_match(struct perf_event *event,
+ 				struct perf_sample_data *data,
+ 				struct pt_regs *regs)
+ {
++	if (!perf_pmu_enabled(event->pmu))
++		return 0;
++
+ 	if (event->attr.type != type)
+ 		return 0;
+ 
+@@ -11368,6 +11377,9 @@ static int perf_tp_event_match(struct perf_event *event,
+ 				struct perf_raw_record *raw,
+ 				struct pt_regs *regs)
+ {
++	if (!perf_pmu_enabled(event->pmu))
++		return 0;
++
+ 	if (event->hw.state & PERF_HES_STOPPED)
+ 		return 0;
+ 	/*
+-- 
+2.47.3
+
