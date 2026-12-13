@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jens Axboe <axboe@kernel.dk>
+Date: Thu, 10 Dec 2026 07:19:09 -0700
+Subject: [PATCH] io_uring/sqpoll: report an RCU Tasks quiescent state from the
+ SQPOLL loop
+
+RCU Tasks only takes a voluntary context switch, the idle loop, or
+running in userspace as a quiescent state. An SQPOLL thread that always
+finds work does none of them. It never sleeps and never returns to
+userspace, being preempted doesn't count, and neither does the
+cond_resched() it calls when need_resched() is set. As long as it stays
+busy it's an RCU Tasks holdout, and anything that waits for an RCU Tasks
+grace period, like attaching a BPF trampoline or unregistering dynamic
+ftrace ops, is stuck until the thread goes idle:
+
+rcu_tasks_wait_gp: rcu_tasks grace period number 25 (since boot) is 10095 jiffies old.
+INFO: rcu_tasks detected stalls on tasks:
+000000009bb34416: .. nvcsw: 0/0 holdout: 1 idle_cpu: -1/31
+task:iou-sqp-2487    state:R  running task     stack:0     pid:2488
+Call Trace:
+ <TASK>
+ ? tctx_task_work_run+0x118/0x270
+ ? io_sq_tw+0x3b/0x80
+ ? io_sq_thread+0x2d5/0x800
+ ? ret_from_fork+0x197/0x2a0
+ ? ret_from_fork_asm+0x1a/0x30
+ </TASK>
+
+Report a quiescent state at the top of each loop iteration. No request
+is being submitted or completed there, and all it costs is a check of
+->rcu_tasks_holdout in the task. This is the same issue that commit
+1a86a1f7d889 ("net: Fix rcu_tasks stall in threaded busypoll") fixed
+for threaded NAPI busy polling.
+
+Cc: stable@vger.kernel.org
+Fixes: 6c271ce2f1d5 ("io_uring: add submission polling")
+Reported-by: Sil What <silwhat96@gmail.com>
+Link: https://lore.kernel.org/io-uring/20261208141559.4153-1-silwhat96@gmail.com/
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+(cherry picked from commit 9ba31d002f5ff411bc6cb167c319bebd63f6c1fd)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ io_uring/sqpoll.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/io_uring/sqpoll.c b/io_uring/sqpoll.c
+index 2fc5f5b54799f..8d8052d0bf44e 100644
+--- a/io_uring/sqpoll.c
++++ b/io_uring/sqpoll.c
+@@ -352,6 +352,12 @@ static int io_sq_thread(void *data)
+ 		bool cap_entries, sqt_spin = false;
+ 		struct io_sq_time ist = { };
+ 
++		/*
++		 * Ensure that even a busy thread will schedule voluntarily
++		 * when needed, so that RCU quiescent states are handled.
++		 */
++		rcu_tasks_qs(current, false);
++
+ 		if (io_sqd_events_pending(sqd) || signal_pending(current)) {
+ 			if (io_sqd_handle_event(sqd))
+ 				break;
+-- 
+2.47.3
+

@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jens Axboe <axboe@kernel.dk>
+Date: Thu, 10 Dec 2026 19:30:30 -0700
+Subject: [PATCH] io_uring/rsrc: don't coalesce folios that don't fit in a bvec
+
+When a registered buffer is backed by huge pages, the pages of each
+folio are coalesced into a single bvec, with the offset into the first
+folio and the length of each folio stored in bv_offset and bv_len. Both
+are unsigned int, while the import side works with the full 64-bit
+folio_shift.
+
+For a buffer that starts 4G or more into such a folio, bv_offset is
+truncated and fixed buffer IO goes to the wrong place in the folio.
+
+Since the 1G cap on registered buffers was lifted, bv_len can be
+truncated as well. A buffer that covers a whole 16G folio ends up with
+a bv_len of 0, and io_import_fixed() then does:
+
+	if (offset >= bvec->bv_len) {
+		...
+		seg_skip = 1 + (offset >> imu->folio_shift);
+		bvec += seg_skip;
+
+for any offset, which isn't when the buffer is a single folio. A folio
+of that size can't be described by a single bvec, so don't coalesce
+those and leave them as one bvec per page.
+
+Cc: stable@vger.kernel.org
+Fixes: a8edbb424b13 ("io_uring/rsrc: enable multi-hugepage buffer coalescing")
+Fixes: b4e41050b212 ("io_uring/rsrc: raise registered buffer 1GB limit")
+Reported-by: JongHyuk Kim <malhyuk97@gmail.com>
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+(cherry picked from commit b24e8943f90105a06677ab3c187ee8f93a4f2183)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ io_uring/rsrc.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/io_uring/rsrc.c b/io_uring/rsrc.c
+index 08621dfe6a6a2..4b1dffe64ecc0 100644
+--- a/io_uring/rsrc.c
++++ b/io_uring/rsrc.c
+@@ -809,9 +809,15 @@ static struct io_rsrc_node *io_sqe_buffer_register(struct io_ring_ctx *ctx,
+ 		goto done;
+ 	}
+ 
+-	/* If it's huge page(s), try to coalesce them into fewer bvec entries */
++	/*
++	 * If it's huge page(s), try to coalesce them into fewer bvec entries.
++	 * A bvec has 32-bit bv_len and bv_offset and can't describe a folio
++	 * of 4G or more (16G hugetlb on arm64 64K pages and powerpc), leave
++	 * those as one bvec per page.
++	 */
+ 	if (nr_pages > 1 && io_check_coalesce_buffer(pages, nr_pages, &data)) {
+-		if (data.nr_pages_mid != 1)
++		if (data.nr_pages_mid != 1 &&
++		    data.folio_shift < BITS_PER_TYPE(unsigned int))
+ 			coalesced = io_coalesce_buffer(&pages, &nr_pages, &data);
+ 	}
+ 
+-- 
+2.47.3
+
