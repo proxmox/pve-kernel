@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yifan Zhang <yifan1.zhang@amd.com>
+Date: Tue, 1 Dec 2026 15:44:26 +0800
+Subject: [PATCH] drm/amdgpu: skip PCI slot reset and resume if the device was
+ not prepared
+
+amdgpu_pci_error_detected() takes the reset domain lock and halts the
+device only when it votes PCI_ERS_RESULT_NEED_RESET. For a frozen error
+on an XGMI hive member without link reset support it logs "No support
+for XGMI hive yet..." and returns PCI_ERS_RESULT_DISCONNECT without doing
+either.
+
+The PCI core merges a DISCONNECT and a NEED_RESET vote into NEED_RESET
+and then calls slot_reset() on every device below the port, including
+the one that voted DISCONNECT:
+
+  amdgpu 0000:90:00.0: amdgpu: PCI error: detected callback!!
+  amdgpu 0000:90:00.0: amdgpu: pci_channel_io_frozen: state(2)!!
+  amdgpu 0000:90:00.0: amdgpu: No support for XGMI hive yet...
+  amdgpu 0000:90:00.0: amdgpu: PCI error: slot reset callback!!
+  amdgpu 0000:90:00.0: amdgpu: PCIe error recovery failed, err:-62
+
+amdgpu_pci_slot_reset() tries to recover the hive although nothing was
+halted. When that fails it calls amdgpu_device_recovery_put_reset_lock(),
+which is an up_write() on a reset domain rwsem that nobody holds. This
+corrupts the rwsem count, and every later down_read() or down_write() on
+the reset domain blocks forever. That affects GPU recovery after a job
+timeout, AMDGPU_INFO_READ_MMR_REG, RAS EEPROM access and other users, on
+all devices of the hive. amdgpu_pci_resume() releases the lock in the
+same unconditional way.
+
+Record in the PCIe reset context that error_detected() prepared the
+device, which means the PCI error path holds the reset lock for it.
+Without that, slot_reset() returns PCI_ERS_RESULT_DISCONNECT before it
+touches the device or the lock, and resume() does nothing.
+
+Devices which vote NEED_RESET take the lock as before, their flow is
+unchanged.
+
+Fixes: 785c536c31c0 ("drm/amdgpu: Release reset locks during failures")
+Co-authored-by: Lejun Zhu <lejun.zhu@amd.com>
+Reviewed-by: Perry Yuan <perry.yuan@amd.com>
+Signed-off-by: Yifan Zhang <yifan1.zhang@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 253a8315594e0fd11e80ac2104838d892a2c77e6)
+Cc: stable@vger.kernel.org
+(cherry picked from commit b9d588a01e5d7a42c4a77bc3229718a609e16726)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu.h        |  5 +++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_device.c | 24 ++++++++++++++++++++--
+ 2 files changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+index 8e4beb7ec723e..73a97632f7d8e 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+@@ -823,6 +823,11 @@ struct amdgpu_pcie_reset_ctx {
+ 	bool in_link_reset;
+ 	bool occurs_dpc;
+ 	bool audio_suspended;
++	/*
++	 * Set when error_detected() took the reset lock and halted the device,
++	 * cleared when slot_reset() or resume() release the lock again.
++	 */
++	bool reset_prepared;
+ 	struct pci_dev *swus;
+ 	struct pci_saved_state *swus_pcistate;
+ 	struct pci_saved_state *swds_pcistate;
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+index e7dbdadb571a4..3c1bbe29e0341 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+@@ -7144,6 +7144,7 @@ pci_ers_result_t amdgpu_pci_error_detected(struct pci_dev *pdev, pci_channel_sta
+ 		amdgpu_device_recovery_get_reset_lock(adev, &device_list);
+ 		amdgpu_device_halt_activities(adev, NULL, &reset_context, &device_list,
+ 					      hive, false);
++		adev->pcie_reset_ctx.reset_prepared = true;
+ 		if (hive)
+ 			mutex_unlock(&hive->hive_lock);
+ 		return PCI_ERS_RESULT_NEED_RESET;
+@@ -7200,6 +7201,19 @@ pci_ers_result_t amdgpu_pci_slot_reset(struct pci_dev *pdev)
+ 
+ 	dev_info(adev->dev, "PCI error: slot reset callback!!\n");
+ 
++	/*
++	 * The PCI core calls slot_reset() on every device below the port as
++	 * soon as one of them voted NEED_RESET, also on devices which did not
++	 * vote NEED_RESET in error_detected(). Such a device was not halted
++	 * and does not hold the reset lock, so do not try to recover it and
++	 * do not release the lock.
++	 */
++	if (!adev->pcie_reset_ctx.reset_prepared) {
++		dev_warn(adev->dev,
++			 "PCI error: device not prepared for reset, skip slot reset\n");
++		return PCI_ERS_RESULT_DISCONNECT;
++	}
++
+ 	memset(&reset_context, 0, sizeof(reset_context));
+ 	INIT_LIST_HEAD(&device_list);
+ 	hive = amdgpu_get_xgmi_hive(adev);
+@@ -7272,6 +7286,7 @@ pci_ers_result_t amdgpu_pci_slot_reset(struct pci_dev *pdev)
+ 				amdgpu_device_unset_mp1_state(tmp_adev);
+ 		}
+ 		amdgpu_device_recovery_put_reset_lock(adev, &device_list);
++		adev->pcie_reset_ctx.reset_prepared = false;
+ 	}
+ 
+ 	if (hive) {
+@@ -7299,8 +7314,12 @@ void amdgpu_pci_resume(struct pci_dev *pdev)
+ 
+ 	dev_info(adev->dev, "PCI error: resume callback!!\n");
+ 
+-	/* Only continue execution for the case of pci_channel_io_frozen */
+-	if (adev->pci_channel_state != pci_channel_io_frozen)
++	/*
++	 * Only continue execution for the case of pci_channel_io_frozen, and
++	 * only if error_detected() prepared the device and took the reset lock
++	 */
++	if (adev->pci_channel_state != pci_channel_io_frozen ||
++	    !adev->pcie_reset_ctx.reset_prepared)
+ 		return;
+ 
+ 	INIT_LIST_HEAD(&device_list);
+@@ -7318,6 +7337,7 @@ void amdgpu_pci_resume(struct pci_dev *pdev)
+ 	amdgpu_device_sched_resume(&device_list, NULL, NULL);
+ 	amdgpu_device_gpu_resume(adev, &device_list, false);
+ 	amdgpu_device_recovery_put_reset_lock(adev, &device_list);
++	adev->pcie_reset_ctx.reset_prepared = false;
+ 
+ 	if (hive) {
+ 		mutex_unlock(&hive->hive_lock);
+-- 
+2.47.3
+

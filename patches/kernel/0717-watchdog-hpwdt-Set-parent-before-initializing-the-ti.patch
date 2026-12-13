@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shuo Qin <23159100078@stu.xidian.edu.cn>
+Date: Thu, 10 Dec 2026 21:23:43 +0800
+Subject: [PATCH] watchdog: hpwdt: Set parent before initializing the timeout
+
+hpwdt_dev is static and keeps its parent pointer after device removal.
+If the PCI device is freed and another device is probed, the next probe
+calls watchdog_init_timeout() before replacing that pointer. The helper
+uses dev_name(wdd->parent) to prepare its diagnostic messages, causing a
+use-after-free read through the stale parent.
+
+Set hpwdt_dev.parent to the current PCI device before initializing the
+watchdog timeout, so the helper always sees a live parent device.
+
+Fixes: e907972be381 ("watchdog: add error messages when initializing timeout fails")
+Co-developed-by: Bin Yu <byu@xidian.edu.cn>
+Signed-off-by: Bin Yu <byu@xidian.edu.cn>
+Co-developed-by: Cheng Wen <wencheng@xidian.edu.cn>
+Signed-off-by: Cheng Wen <wencheng@xidian.edu.cn>
+Signed-off-by: Shuo Qin <23159100078@stu.xidian.edu.cn>
+Link: https://patch.msgid.link/20261210132343.10678-1-23159100078@stu.xidian.edu.cn
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+(cherry picked from commit 7976b9b982744f50e53f6ead726aae4595c77e19)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/watchdog/hpwdt.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/watchdog/hpwdt.c b/drivers/watchdog/hpwdt.c
+index 78227d200afe4..f9cc7aecbace5 100644
+--- a/drivers/watchdog/hpwdt.c
++++ b/drivers/watchdog/hpwdt.c
+@@ -339,6 +339,7 @@ static int hpwdt_init_one(struct pci_dev *dev,
+ 	if (retval != 0)
+ 		goto error_init_nmi_decoding;
+ 
++	hpwdt_dev.parent = &dev->dev;
+ 	watchdog_stop_on_unregister(&hpwdt_dev);
+ 	watchdog_set_nowayout(&hpwdt_dev, nowayout);
+ 	watchdog_init_timeout(&hpwdt_dev, soft_margin, NULL);
+@@ -355,7 +356,6 @@ static int hpwdt_init_one(struct pci_dev *dev,
+ 	hpwdt_dev.pretimeout = pretimeout ? PRETIMEOUT_SEC : 0;
+ 	kdumptimeout = min(kdumptimeout, HPWDT_MAX_TIMER);
+ 
+-	hpwdt_dev.parent = &dev->dev;
+ 	retval = watchdog_register_device(&hpwdt_dev);
+ 	if (retval < 0)
+ 		goto error_wd_register;
+-- 
+2.47.3
+

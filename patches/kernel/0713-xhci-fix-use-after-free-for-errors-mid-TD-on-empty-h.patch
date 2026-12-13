@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mathias Nyman <mathias.nyman@linux.intel.com>
+Date: Fri, 27 Nov 2026 14:17:54 +0200
+Subject: [PATCH] xhci: fix use-after-free for errors mid TD on empty halted
+ rings
+
+If a TD with an error mid TD is followed by an event that doesn't point
+to that TD, handle_tx_event() gives back the TD with xhci_dequeue_td().
+If this was the last TD of the URB, the URB is given back and the TD,
+part of the freed urb_priv, is freed with it.
+
+If the TD list is then empty and the endpoint is halted, handle_tx_event()
+jumps to check_endpoint_halted and passes the now dangling td pointer to
+xhci_handle_halted_endpoint(), which adds it to the endpoint's cancelled
+TD list. This causes a use-after-free and corrupts the cancelled TD list.
+
+Set td to NULL after giving it back. xhci_handle_halted_endpoint()
+handles a NULL td, and td is reassigned if there are more TDs on the
+ring.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/bug/linux-2b321b4d-f99f-4acd-9590-8dd98a82ebb5
+Fixes: f42a36bae064 ("usb: xhci: Fix handling errors mid TD followed by other errors")
+Cc: stable@vger.kernel.org # 6.12+
+Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+Link: https://patch.msgid.link/20261127121755.281420-10-mathias.nyman@linux.intel.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit a8e5706313d8bb3bce0aadd7ccf675cf16f8c34d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/usb/host/xhci-ring.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
+index 97948d8de4518..18607d01933ac 100644
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -2848,6 +2848,7 @@ static int handle_tx_event(struct xhci_hcd *xhci,
+ 	if (td && td->error_mid_td && !trb_in_td(td, ep_trb_dma)) {
+ 		xhci_dbg(xhci, "Missing TD completion event after mid TD error\n");
+ 		xhci_dequeue_td(xhci, td, ep_ring, td->status);
++		td = NULL;
+ 	}
+ 
+ 	/*
+-- 
+2.47.3
+

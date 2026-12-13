@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Logatharshan Thothiralingam <Logatharshan.Thothiralingam@amd.com>
+Date: Tue, 1 Dec 2026 17:37:40 -0500
+Subject: [PATCH] drm/amdgpu: wait for queued user submissions at suspend
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+amdgpu_device_suspend() doesn't wait on user jobs that are still queued in
+a scheduler entity. Those jobs can reach the rings after the fence wait,
+while the device is already being put to sleep. This can lead to a GPU hang
+or panic on S3 suspend.
+
+Add amdgpu_vm_flush_entities(), which walks all open DRM
+files and waits for each VM to become idle before suspend continues.
+
+Reviewed-by: Christian König <christian.koenig@amd.com>
+Signed-off-by: Logatharshan Thothiralingam <Logatharshan.Thothiralingam@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit cf687ae9c658a5f59ee883857e70136e93c5964b)
+Cc: stable@vger.kernel.org
+(cherry picked from commit 1d54c8ddb6669ffc9136e87ce03129f90df3cf9f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_device.c | 29 ++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+index 3c1bbe29e0341..ef815dd543cbc 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+@@ -5229,6 +5229,33 @@ void amdgpu_device_complete(struct drm_device *dev)
+ 	}
+ }
+ 
++/**
++ * amdgpu_vm_flush_entities()  - wait for queued user submissions
++ * @adev: amdgpu device object
++ *
++ * Wait for the VMs of all open files to become idle, so that nothing can slip
++ * into the rings after the hardware fences were waited on at suspend time.
++ *
++ * Every user submission adds its scheduler fence to the root PD reservation
++ * object when it is submitted, so waiting for it covers jobs which are still
++ * queued in an entity as well as jobs on the hardware.
++ */
++static void amdgpu_vm_flush_entities(struct amdgpu_device *adev)
++{
++	struct drm_device *ddev = adev_to_drm(adev);
++	struct drm_file *file;
++
++	guard(mutex)(&ddev->filelist_mutex);
++	list_for_each_entry(file, &ddev->filelist, lhead) {
++		struct amdgpu_fpriv *fpriv = file->driver_priv;
++		struct amdgpu_vm *vm = &fpriv->vm;
++
++		dma_resv_wait_timeout(vm->root.bo->tbo.base.resv,
++				      DMA_RESV_USAGE_READ, false,
++				      MAX_SCHEDULE_TIMEOUT);
++	}
++}
++
+ /**
+  * amdgpu_device_suspend - initiate device suspend
+  *
+@@ -5247,6 +5274,8 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
+ 	if (dev->switch_power_state == DRM_SWITCH_POWER_OFF)
+ 		return 0;
+ 
++	amdgpu_vm_flush_entities(adev);
++
+ 	adev->in_suspend = true;
+ 
+ 	if (amdgpu_sriov_vf(adev)) {
+-- 
+2.47.3
+

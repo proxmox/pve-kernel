@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniele Ceraolo Spurio <daniele.ceraolospurio@intel.com>
+Date: Wed, 2 Dec 2026 21:59:23 +0000
+Subject: [PATCH] drm/i915/pxp: access the component data under lock when
+ sending stream messages
+
+When the mei_pxp component is removed, the pxp_component pointer is
+cleared (under lock) and the pointed memory released by the
+i915_pxp_tee_component_unbind function. The component is not normally
+removed during active driver usage, but a privileged user can explicitly
+remove it with rmmod, so we need to make sure we only access the pointer
+under lock.
+
+Discovered using AI-assisted static analysis confirmed by Intel Product
+Security.
+
+Reported-by: Martin Hodo <martin.hodo@intel.com>
+Fixes: 9058f9d795ea ("drm/i915/pxp: implement function for sending tee stream command")
+Signed-off-by: Daniele Ceraolo Spurio <daniele.ceraolospurio@intel.com>
+Cc: Rodrigo Vivi <rodrigo.vivi@intel.com>
+Cc: Alan Previn Teres Alexis <alan.previn.teres.alexis@intel.com>
+Reviewed-by: Rodrigo Vivi <rodrigo.vivi@intel.com>
+Link: https://patch.msgid.link/20261202215920.420788-6-daniele.ceraolospurio@intel.com
+(cherry picked from commit a08e6997fa58b24a535134679240c593e8a63a0b)
+Signed-off-by: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+(cherry picked from commit 4189cfe1f8295843b7eeae865acd4b516c539883)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/i915/pxp/intel_pxp_tee.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c b/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c
+index a42b786b56126..b5c5f8f731233 100644
+--- a/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c
++++ b/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c
+@@ -115,7 +115,7 @@ int intel_pxp_tee_stream_message(struct intel_pxp *pxp,
+ 	/* TODO: for bigger objects we need to use a sg of 4k pages */
+ 	const size_t max_msg_size = PAGE_SIZE;
+ 	struct drm_i915_private *i915 = pxp->ctrl_gt->i915;
+-	struct i915_pxp_component *pxp_component = pxp->pxp_component;
++	struct i915_pxp_component *pxp_component;
+ 	unsigned int offset = 0;
+ 	struct scatterlist *sg;
+ 	int ret;
+@@ -125,6 +125,7 @@ int intel_pxp_tee_stream_message(struct intel_pxp *pxp,
+ 
+ 	mutex_lock(&pxp->tee_mutex);
+ 
++	pxp_component = pxp->pxp_component;
+ 	if (unlikely(!pxp_component || !pxp_component->ops->gsc_command)) {
+ 		ret = -ENODEV;
+ 		goto unlock;
+-- 
+2.47.3
+

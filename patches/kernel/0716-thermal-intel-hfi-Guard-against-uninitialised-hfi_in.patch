@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lee Jones <lee@kernel.org>
+Date: Tue, 8 Dec 2026 13:39:02 +0000
+Subject: [PATCH] thermal: intel: hfi: Guard against uninitialised hfi_instance
+ on allocation failure
+
+intel_hfi_online() links per-CPU hfi_cpu_info to the package's
+hfi_instance before allocating hw_table and local_table, and fails to
+clear hfi_instance->hw_table after free_pages_exact() when local_table
+allocation fails.  Because the thermal LVT is still unmasked,
+intel_hfi_process_event() and hfi_syscore_resume() can then dereference
+NULL or freed pointers or operate on uninitialised locks.
+
+Keep info->hfi_instance linked so a DPTI handler CPU can still service
+events if a sibling CPU later succeeds in initialising the package
+instance, initialise the work item and spinlocks before publishing
+hfi_instance->hdr with smp_store_release(), clear hfi_instance->hw_table
+after freeing it on error, and check hfi_instance->hdr in
+intel_hfi_process_event() and hfi_syscore_resume().
+
+Fixes: 2d74e6319abe ("thermal: intel: hfi: Handle CPU hotplug events")
+Closes: https://sashiko.dev/#/bug/linux-02550489-11c2-419c-9a5f-9dfad590b556
+Cc: stable@vger.kernel.org
+Signed-off-by: Lee Jones <lee@kernel.org>
+Link: https://patch.msgid.link/20261208134006.225299-2-lee@kernel.org
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+(cherry picked from commit 8a578fc474fc74d3934a67ecbaaf81e22b2554f4)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/thermal/intel/intel_hfi.c | 22 ++++++++++++++--------
+ 1 file changed, 14 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/thermal/intel/intel_hfi.c b/drivers/thermal/intel/intel_hfi.c
+index dc4742f0b6c3c..c650016d6ed14 100644
+--- a/drivers/thermal/intel/intel_hfi.c
++++ b/drivers/thermal/intel/intel_hfi.c
+@@ -270,8 +270,9 @@ void intel_hfi_process_event(__u64 pkg_therm_status_msr_val)
+ 	 * when receiving an HFI event.
+ 	 */
+ 	hfi_instance = info->hfi_instance;
+-	if (unlikely(!hfi_instance)) {
+-		pr_debug("Received event on CPU %d but instance was null", cpu);
++	/* Pairs with smp_store_release() in init_hfi_instance(). */
++	if (unlikely(!hfi_instance || !smp_load_acquire(&hfi_instance->hdr))) {
++		pr_debug("Received event on CPU %d but instance was not ready", cpu);
+ 		return;
+ 	}
+ 
+@@ -343,12 +344,16 @@ static void init_hfi_cpu_index(struct hfi_cpu_info *info)
+  */
+ static void init_hfi_instance(struct hfi_instance *hfi_instance)
+ {
++	void *hdr;
++
+ 	/* The HFI header is below the time-stamp. */
+-	hfi_instance->hdr = hfi_instance->local_table +
+-			    sizeof(*hfi_instance->timestamp);
++	hdr = hfi_instance->local_table + sizeof(*hfi_instance->timestamp);
+ 
+ 	/* The HFI data starts below the header. */
+-	hfi_instance->data = hfi_instance->hdr + hfi_features.hdr_size;
++	hfi_instance->data = hdr + hfi_features.hdr_size;
++
++	/* Publish hdr last; pairs with smp_load_acquire() in intel_hfi_process_event(). */
++	smp_store_release(&hfi_instance->hdr, hdr);
+ }
+ 
+ /* Caller must hold hfi_instance_lock. */
+@@ -469,12 +474,12 @@ void intel_hfi_online(unsigned int cpu)
+ 	if (!hfi_instance->local_table)
+ 		goto free_hw_table;
+ 
+-	init_hfi_instance(hfi_instance);
+-
+ 	INIT_DELAYED_WORK(&hfi_instance->update_work, hfi_update_work_fn);
+ 	raw_spin_lock_init(&hfi_instance->table_lock);
+ 	raw_spin_lock_init(&hfi_instance->event_lock);
+ 
++	init_hfi_instance(hfi_instance);
++
+ enable:
+ 	cpumask_set_cpu(cpu, hfi_instance->cpus);
+ 
+@@ -494,6 +499,7 @@ void intel_hfi_online(unsigned int cpu)
+ free_hw_table:
+ 	free_pages_exact(hfi_instance->hw_table,
+ 			 hfi_features.nr_table_pages << PAGE_SHIFT);
++	hfi_instance->hw_table = NULL;
+ 	goto unlock;
+ }
+ 
+@@ -600,7 +606,7 @@ static void hfi_syscore_resume(void *data)
+ 	struct hfi_instance *hfi_instance = info->hfi_instance;
+ 
+ 	/* No locking needed. There is no concurrency with CPU online. */
+-	if (hfi_clients_nr > 0)
++	if (hfi_clients_nr > 0 && hfi_instance && hfi_instance->hdr)
+ 		hfi_enable_instance(hfi_instance);
+ }
+ 
+-- 
+2.47.3
+

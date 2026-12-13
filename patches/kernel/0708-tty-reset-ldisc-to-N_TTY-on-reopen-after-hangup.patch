@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Johan Hovold <johan@kernel.org>
+Date: Fri, 20 Nov 2026 12:24:55 +0100
+Subject: [PATCH] tty: reset ldisc to N_TTY on reopen after hangup
+
+Line disciplines should not call into a TTY driver for a device that has
+been hung up as the underlying hardware may have been powered down or
+resources may have been freed.
+
+Since commit 638b9648ab51 ("tty: Fix the ldisc hangup race") the line
+discipline is however reinitialised on hangup which means that ldiscs
+that register class devices on initialisation (e.g. N_SLIP) can call
+back into a TTY driver after hangup.
+
+Commit 892d1fa7eaae ("tty: Destroy ldisc instance on hangup") later
+moved reinitialisation to open() but that still leaves a small window
+where an ldisc could call into the TTY driver before the device has been
+opened.
+
+For hotpluggable devices, open() can also race with disconnect,
+reinitialise the ldisc and leave a class device registered indefinitely
+after the underlying device and its resources are gone.
+
+Fix this by restoring the pre-2004 behaviour of always resetting the
+ldisc to N_TTY when a tty is reopened after hangup.
+
+Note that console ldiscs are still reinitialised on hangup but consoles
+are special in that they are not shut down on hangup.
+
+Also note the line disciplines currently affected by this require
+CAP_NET_ADMIN.
+
+Fixes: 638b9648ab51 ("tty: Fix the ldisc hangup race")
+Reported-by: William A. Kennington III <william@wkennington.com>
+Link: https://lore.kernel.org/20261118145636.3534234-1-william@wkennington.com
+Cc: stable@vger.kernel.org
+Signed-off-by: Johan Hovold <johan@kernel.org>
+Link: https://patch.msgid.link/20261120112455.1353962-1-johan@kernel.org
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 699fe2b4c55beea9c9a1e98cd429212eeee1fc36)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/tty/tty_io.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/tty/tty_io.c b/drivers/tty/tty_io.c
+index f96b717526901..562e9dede68ad 100644
+--- a/drivers/tty/tty_io.c
++++ b/drivers/tty/tty_io.c
+@@ -1350,7 +1350,7 @@ static int tty_reopen(struct tty_struct *tty)
+ 			return retval;
+ 
+ 		if (!tty->ldisc)
+-			retval = tty_ldisc_reinit(tty, tty->termios.c_line);
++			retval = tty_ldisc_reinit(tty, N_TTY);
+ 		tty_ldisc_unlock(tty);
+ 	}
+ 
+-- 
+2.47.3
+

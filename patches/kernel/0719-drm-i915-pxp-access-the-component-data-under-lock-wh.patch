@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniele Ceraolo Spurio <daniele.ceraolospurio@intel.com>
+Date: Wed, 2 Dec 2026 21:59:22 +0000
+Subject: [PATCH] drm/i915/pxp: access the component data under lock when
+ sending IO messages
+
+When the mei_pxp component is removed, the pxp_component pointer is
+cleared (under lock) and the pointed memory released by the
+i915_pxp_tee_component_unbind function. The component is not normally
+removed during active driver usage, but a privileged user can explicitly
+remove it with rmmod, so we need to make sure we only access the pointer
+under lock.
+
+Discovered using AI-assisted static analysis confirmed by Intel Product
+Security.
+
+Reported-by: Martin Hodo <martin.hodo@intel.com>
+Fixes: cbbd3764b239 ("drm/i915/pxp: Create the arbitrary session after boot")
+Signed-off-by: Daniele Ceraolo Spurio <daniele.ceraolospurio@intel.com>
+Cc: Rodrigo Vivi <rodrigo.vivi@intel.com>
+Cc: Alan Previn Teres Alexis <alan.previn.teres.alexis@intel.com>
+Reviewed-by: Rodrigo Vivi <rodrigo.vivi@intel.com>
+Link: https://patch.msgid.link/20261202215920.420788-5-daniele.ceraolospurio@intel.com
+(cherry picked from commit e7c482727f7e2141e0a68aa1c78eb94b8da8684f)
+Signed-off-by: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+(cherry picked from commit 7e0b3d43fd0ae839bcc8370efdf9780247df9dd0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/i915/pxp/intel_pxp_tee.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c b/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c
+index 1784153f0cf85..a42b786b56126 100644
+--- a/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c
++++ b/drivers/gpu/drm/i915/pxp/intel_pxp_tee.c
+@@ -61,11 +61,13 @@ static int intel_pxp_tee_io_message(struct intel_pxp *pxp,
+ 				    u32 *msg_out_rcv_size)
+ {
+ 	struct drm_i915_private *i915 = pxp->ctrl_gt->i915;
+-	struct i915_pxp_component *pxp_component = pxp->pxp_component;
++	struct i915_pxp_component *pxp_component;
+ 	int ret = 0;
+ 
+ 	mutex_lock(&pxp->tee_mutex);
+ 
++	pxp_component = pxp->pxp_component;
++
+ 	/*
+ 	 * The binding of the component is asynchronous from i915 probe, so we
+ 	 * can't be sure it has happened.
+-- 
+2.47.3
+

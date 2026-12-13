@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mario Limonciello <mario.limonciello@amd.com>
+Date: Fri, 4 Dec 2026 15:07:46 -0600
+Subject: [PATCH] drm/amdgpu: run prepare-phase eviction for hibernation on
+ APUs
+
+amdgpu_pmops_prepare() returns early when neither s0ix nor s3 is
+active.  On an APU both helpers test pm_suspend_target_state, which is
+only set by suspend_devices_and_enter() and so is PM_SUSPEND_ON
+throughout hibernation_snapshot().  As a result amdgpu_device_prepare()
+is skipped for hibernation on APUs, and with it the VRAM eviction and
+ttm_device_prepare_hibernation() that the PM notifier sets in_s4 up for.
+
+The eviction instead happens from amdgpu_pmops_freeze(), after
+hibernate_preallocate_memory() has already sized the image and after
+pm_restrict_gfp_mask() has made it impossible to swap anything out.
+Everything evicted into shmem/TTM pools at that point lands in the
+image unaccounted for, and under memory pressure snapshot creation
+fails:
+
+  PM: hibernation: Not enough free memory for image creation
+  PM: hibernation: Error -12 creating image
+
+Discrete GPUs are unaffected as amdgpu_acpi_is_s3_active() is
+unconditionally true for them.
+
+Don't take the early return when adev->in_s4 is set, so the eviction
+runs in the prepare phase, before the image is preallocated.
+
+Closes: https://gitlab.freedesktop.org/drm/amd/-/work_items/4711
+Fixes: 06f2dcc241e7 ("drm/amdgpu: fix pm notifier handling")
+Reviewed-by: Alex Deucher <alexander.deucher@amd.com>
+Link: https://patch.msgid.link/20261204-amdgpu-apu-s4-prepare-v1-1-1658fb81d9c9@amd.com
+Signed-off-by: Mario Limonciello <mario.limonciello@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 9d51c9ed1cd033a1aa7318dee554635ca4a6661e)
+Cc: stable@vger.kernel.org
+(cherry picked from commit 8e81983738d6f3a494e0a7c7b2687f0e3b7ab1cd)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index e2c978080df50..209dca008c3a8 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -2617,9 +2617,11 @@ static int amdgpu_pmops_prepare(struct device *dev)
+ 		return 1;
+ 
+ 	/* if we will not support s3 or s2i for the device
+-	 *  then skip suspend
++	 *  then skip suspend, but not for hibernation: resources need to be
++	 *  evicted here, before the hibernation image is sized.
+ 	 */
+-	if (!amdgpu_acpi_is_s0ix_active(adev) &&
++	if (!adev->in_s4 &&
++	    !amdgpu_acpi_is_s0ix_active(adev) &&
+ 	    !amdgpu_acpi_is_s3_active(adev))
+ 		return 1;
+ 
+-- 
+2.47.3
+

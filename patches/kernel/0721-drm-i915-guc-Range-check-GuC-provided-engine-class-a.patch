@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Date: Tue, 8 Sep 2026 16:23:25 -0700
+Subject: [PATCH] drm/i915/guc: Range check GuC-provided engine class and
+ instance
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+intel_guc_lookup_engine() indexes gt->engine_class[][] with a class and
+instance pair that originates from the GuC, guarded only by GEM_BUG_ON.
+That compiles out on production builds, so nothing validates either index
+at runtime.
+
+Range check both indices and return NULL when either is out of range.
+Callers already handle a NULL return, so no caller changes are
+needed.
+
+Discovered using AI-assisted static analysis confirmed by Intel Product
+Security.
+
+Reported-by: Martin Hodo <martin.hodo@intel.com>
+Fixes: f7957e603cbc ("drm/i915/guc: Handle engine reset failure notification")
+Signed-off-by: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Reviewed-by: Jesus Narvaez <jesus.narvaez@intel.com>
+Link: https://patch.msgid.link/20260908232323.1220407-5-umesh.nerlige.ramappa@intel.com
+(cherry picked from commit 10ebb61d287d80200f637a80ca3c98c755aeb671)
+Signed-off-by: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+(cherry picked from commit 8f8c07d1eeaac8e41f41b2acc86f48d7d8a8b7cd)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c b/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c
+index 142183d3f7fb4..db9524e74d982 100644
+--- a/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c
++++ b/drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c
+@@ -5301,10 +5301,16 @@ struct intel_engine_cs *
+ intel_guc_lookup_engine(struct intel_guc *guc, u8 guc_class, u8 instance)
+ {
+ 	struct intel_gt *gt = guc_to_gt(guc);
+-	u8 engine_class = guc_class_to_engine_class(guc_class);
++	u8 engine_class;
+ 
+-	/* Class index is checked in class converter */
+-	GEM_BUG_ON(instance > MAX_ENGINE_INSTANCE);
++	/*
++	 * Both indices come from the GuC, so range check them here rather than
++	 * relying on the debug-only assertions in the class converter.
++	 */
++	if (guc_class > GUC_LAST_ENGINE_CLASS || instance > MAX_ENGINE_INSTANCE)
++		return NULL;
++
++	engine_class = guc_class_to_engine_class(guc_class);
+ 
+ 	return gt->engine_class[engine_class][instance];
+ }
+-- 
+2.47.3
+

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitriy Chumachenko <Dmitry.Chumachenko@cyberprotect.ru>
+Date: Mon, 14 Sep 2026 18:14:46 +0300
+Subject: [PATCH] drm/amd/display: guard NULL secondary pipe in
+ dcn_validate_bandwidth()
+
+resource_find_free_secondary_pipe_legacy() returns NULL when no free
+pipe is available, but the result is only passed to ASSERT() (a
+WARN_ON_ONCE() that does not stop execution) and then dereferenced in
+split_stream_across_pipes() and dcn_bw_calc_rq_dlg_ttu().
+
+The sibling resource callers (dcn10/dcn20/dcn201) already NULL-check
+this function's result. Do the same here and skip the split when no
+free pipe is available.
+
+Found by Linux Verification Center (linuxtesting.org) with SVACE.
+
+Fixes: 74c49c7ac14f ("drm/amdgpu/display: Add calcs code for DCN")
+Signed-off-by: Dmitriy Chumachenko <Dmitry.Chumachenko@cyberprotect.ru>
+Reviewed-by: George Zhang <george.zhang@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 2d6b1c33f0353b8a9112cf2362c6db8972d97838)
+Cc: stable@vger.kernel.org
+(cherry picked from commit ff37a7367d76adb77db543009fd1a39a80ab649b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/display/dc/dml/calcs/dcn_calcs.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/display/dc/dml/calcs/dcn_calcs.c b/drivers/gpu/drm/amd/display/dc/dml/calcs/dcn_calcs.c
+index 74962791302f6..1c1dfb6103b5c 100644
+--- a/drivers/gpu/drm/amd/display/dc/dml/calcs/dcn_calcs.c
++++ b/drivers/gpu/drm/amd/display/dc/dml/calcs/dcn_calcs.c
+@@ -1260,10 +1260,12 @@ bool dcn_validate_bandwidth(
+ 						/* pipe not split previously needs split */
+ 						hsplit_pipe = resource_find_free_secondary_pipe_legacy(&context->res_ctx, pool, pipe);
+ 						ASSERT(hsplit_pipe);
+-						split_stream_across_pipes(&context->res_ctx, pool, pipe, hsplit_pipe);
++						if (hsplit_pipe)
++							split_stream_across_pipes(&context->res_ctx, pool, pipe, hsplit_pipe);
+ 					}
+ 
+-					dcn_bw_calc_rq_dlg_ttu(dc, v, hsplit_pipe, input_idx);
++					if (hsplit_pipe)
++						dcn_bw_calc_rq_dlg_ttu(dc, v, hsplit_pipe, input_idx);
+ 				} else if (hsplit_pipe && hsplit_pipe->plane_state == pipe->plane_state) {
+ 					/* merge previously split pipe */
+ 					pipe->bottom_pipe = hsplit_pipe->bottom_pipe;
+-- 
+2.47.3
+

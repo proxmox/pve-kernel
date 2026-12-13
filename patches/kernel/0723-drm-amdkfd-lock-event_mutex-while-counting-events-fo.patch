@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Changyul Lee <lcy8047@gmail.com>
+Date: Thu, 19 Nov 2026 22:19:17 -0500
+Subject: [PATCH] drm/amdkfd: lock event_mutex while counting events for CRIU
+
+criu_get_process_object_info() holds p->mutex while counting events
+in p->event_idr. Event creation and destruction use p->event_mutex,
+so the event IDR can change during the walk. If an event is removed,
+the walk can access a freed IDR node.
+
+Hold p->event_mutex while counting events.
+kfd_criu_checkpoint_events() uses the same lock when walking the
+event IDR. Event creation and destruction do not acquire p->mutex,
+so taking p->event_mutex while holding p->mutex preserves the lock
+order.
+
+Fixes: 40e8a766a761 ("drm/amdkfd: CRIU checkpoint and restore events")
+Signed-off-by: Changyul Lee <lcy8047@gmail.com>
+Reviewed-by: Felix Kuehling <felix.kuehling@amd.com>
+Signed-off-by: Felix Kuehling <felix.kuehling@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 536ea8eacb157e1b8d37b09f80e3ea5ac7a711b7)
+Cc: stable@vger.kernel.org
+(cherry picked from commit e9f81dc09014e736bbd86ea3f197006eb9a76e5a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdkfd/kfd_chardev.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/amdkfd/kfd_chardev.c b/drivers/gpu/drm/amd/amdkfd/kfd_chardev.c
+index 746af8bf5670d..551cbbc72752e 100644
+--- a/drivers/gpu/drm/amd/amdkfd/kfd_chardev.c
++++ b/drivers/gpu/drm/amd/amdkfd/kfd_chardev.c
+@@ -2078,7 +2078,9 @@ static int criu_get_process_object_info(struct kfd_process *p,
+ 	if (ret)
+ 		return ret;
+ 
++	mutex_lock(&p->event_mutex);
+ 	num_events = kfd_get_num_events(p);
++	mutex_unlock(&p->event_mutex);
+ 
+ 	svm_range_get_info(p, &num_svm_ranges, &svm_priv_data_size);
+ 
+-- 
+2.47.3
+
