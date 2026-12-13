@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Miklos Szeredi <mszeredi@redhat.com>
+Date: Mon, 30 Nov 2026 17:09:42 +0100
+Subject: [PATCH] fuse: don't take a lookup count on the root inode
+
+The root inode is not obtained through a lookup, so the server holds no
+lookup count for FUSE_ROOT_ID and must never be sent a FUSE_FORGET for
+it.  fuse_iget() increments nlookup for every inode it instantiates,
+though, leaving the root with a lookup count of one that does not
+correspond to anything on the server side.
+
+This is harmless today: the root inode is pinned by sb->s_root for the
+lifetime of the mount, and the only eviction happens from
+generic_shutdown_super(), which clears SB_ACTIVE before calling
+evict_inodes(), so fuse_evict_inode() never acts on the count.  That
+makes the invariant depend on eviction ordering rather than on anything
+explicit, which is a trap for future changes to that logic.
+
+Drop the bogus reference where it is taken, the same way
+fuse_fill_super_submount() already does for the duplicate root of a
+submount.
+
+No functional change.
+
+Reviewed-by: German Maglione <gmaglione@redhat.com>
+Reviewed-by: Li Wang <liwang@kylinos.cn>
+Signed-off-by: Miklos Szeredi <mszeredi@redhat.com>
+(cherry picked from commit f40abd54ccdf2c31e272aada583105e815eeb3e5)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fuse/inode.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/fs/fuse/inode.c b/fs/fuse/inode.c
+index f615cc4a61bdf..ccc9861002da2 100644
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -1063,12 +1063,23 @@ EXPORT_SYMBOL_GPL(fuse_conn_get);
+ static struct inode *fuse_get_root_inode(struct super_block *sb, unsigned int mode)
+ {
+ 	struct fuse_attr attr;
++	struct inode *inode;
++
+ 	memset(&attr, 0, sizeof(attr));
+ 
+ 	attr.mode = mode;
+ 	attr.ino = FUSE_ROOT_ID;
+ 	attr.nlink = 1;
+-	return fuse_iget(sb, FUSE_ROOT_ID, 0, &attr, 0, 0, 0);
++	inode = fuse_iget(sb, FUSE_ROOT_ID, 0, &attr, 0, 0, 0);
++	/*
++	 * The root is not looked up, so the server holds no lookup count for
++	 * it and must never be sent a FUSE_FORGET for FUSE_ROOT_ID.
++	 * fuse_iget() incremented nlookup, though, so undo it here.
++	 */
++	if (inode)
++		get_fuse_inode(inode)->nlookup--;
++
++	return inode;
+ }
+ 
+ struct fuse_inode_handle {
+-- 
+2.47.3
+

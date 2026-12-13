@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amir Goldstein <amir73il@gmail.com>
+Date: Thu, 3 Dec 2026 18:55:00 +0100
+Subject: [PATCH] fuse: refuse kernel-internal files as passthrough backing
+ files
+
+The fuse server can register a regular file on a filesystem that only the
+kernel mounts, such as a memfd, as a backing file. Such files were never
+meant to be passthrough backing files, and some come with semantics of
+their own, such as memfd seals, which passthrough does not respect.
+
+Refuse files on filesystems mounted with SB_KERNMOUNT, as is done for
+files on pseudo filesystems.
+
+A fuse server that wants to keep the data of its backing files in memory
+can create them with O_TMPFILE on a tmpfs that it mounts. Such files
+cannot be sealed.
+
+Reported-by: Dominik Maier <dmnk@google.com>
+Closes: https://lore.kernel.org/linux-fsdevel/20261203020416.3569911-1-dmnk@google.com/
+Fixes: 44350256ab94 ("fuse: implement ioctls to manage backing files")
+Cc: stable@vger.kernel.org
+Signed-off-by: Amir Goldstein <amir73il@gmail.com>
+Tested-by: Dominik Maier <dmnk@google.com>
+Acked-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Signed-off-by: Miklos Szeredi <mszeredi@redhat.com>
+(cherry picked from commit 22767ac8b0a55a17e2fa50ea463c2b14e78872d1)
+[TL: check SB_KERNMOUNT in fuse_backing_open() before 7.4 passthrough refactor]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fuse/backing.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/fs/fuse/backing.c b/fs/fuse/backing.c
+index d95dfa48483f0..5dbdc7557e4d3 100644
+--- a/fs/fuse/backing.c
++++ b/fs/fuse/backing.c
+@@ -108,6 +108,10 @@ int fuse_backing_open(struct fuse_conn *fc, struct fuse_backing_map *map)
+ 		goto out_fput;
+ 
+ 	backing_sb = file_inode(file)->i_sb;
++	res = -EINVAL;
++	if (backing_sb->s_flags & SB_KERNMOUNT)
++		goto out_fput;
++
+ 	res = -ELOOP;
+ 	if (backing_sb->s_stack_depth >= fc->max_stack_depth)
+ 		goto out_fput;
+-- 
+2.47.3
+

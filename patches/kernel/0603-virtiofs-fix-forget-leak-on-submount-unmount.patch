@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Miklos Szeredi <mszeredi@redhat.com>
+Date: Wed, 25 Nov 2026 16:22:32 +0100
+Subject: [PATCH] virtiofs: fix forget leak on submount unmount
+
+generic_shutdown_super() clears SB_ACTIVE before calling evict_inodes(),
+so fuse_evict_inode() skipped both the FUSE_FORGET for fi->nlookup and
+fuse_cleanup_submount_lookup() for every remaining inode.
+
+For a full unmount that is mostly fine: FUSE_DESTROY has already told the
+server to drop everything.  But a submount unmount takes the same path
+with the connection still alive: fuse_mount_remove() returns false, so
+fuse_conn_destroy() is not called and no FUSE_DESTROY is sent.  The
+server then keeps the lookup count of every inode of the submount for the
+lifetime of the connection, which can be arbitrarily long if the parent
+mount stays around and submounts come and go.
+
+fuse_submount_lookup is worse, because it is freed nowhere else: the
+object and its embedded forget are leaked on any unmount, including a
+full one, for every inode that has one.
+
+Queue both regardless of SB_ACTIVE.  On a full unmount, and on an aborted
+connection, fuse_conn_destroy() has disconnected the input queue before
+inodes are evicted, so both fuse_dev_queue_forget() and
+virtio_fs_send_forget() just free the link; fc->chan stays valid until
+fuse_free_conn(), well after evict_inodes().
+
+A failed mount is different: sb->s_root is NULL, so fuse_sb_destroy()
+never calls fuse_conn_destroy() and the input queue stays connected.
+Anything queued on it would be leaked, as the forget list is drained
+only by fuse_chan_abort().  Nothing is queued there, though: the only
+inode such a mount evicts is the root, which has no submount lookup and,
+since commit f40abd54ccdf ("fuse: don't take a lookup count on the root
+inode"), no lookup count either.  That commit is a prerequisite for this
+one.
+
+Fixes: c4d361f66ac9 ("fuse: share lookup state between submount and its parent")
+Cc: <stable@vger.kernel.org> # f40abd54ccdf: fuse: don't take a lookup count on the root inode
+Cc: <stable@vger.kernel.org>
+Reviewed-by: Li Wang <liwang@kylinos.cn>
+Reviewed-by: German Maglione <gmaglione@redhat.com>
+Signed-off-by: Miklos Szeredi <mszeredi@redhat.com>
+(cherry picked from commit 19b83abcff62ebe2e32d8c1ff512ceabf7fafbe7)
+[TL: use 7.0 fuse_queue_forget(fc, ...) API in fuse_evict_inode()]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fuse/inode.c | 36 ++++++++++++++++++++++++------------
+ 1 file changed, 24 insertions(+), 12 deletions(-)
+
+diff --git a/fs/fuse/inode.c b/fs/fuse/inode.c
+index 3dbeee0c0ca87..13d95f6f4a7d8 100644
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -158,6 +158,7 @@ static void fuse_cleanup_submount_lookup(struct fuse_conn *fc,
+ static void fuse_evict_inode(struct inode *inode)
+ {
+ 	struct fuse_inode *fi = get_fuse_inode(inode);
++	struct fuse_conn *fc = get_fuse_conn(inode);
+ 
+ 	/* Will write inode on close/munmap and in all other dirtiers */
+ 	WARN_ON(inode_state_read_once(inode) & I_DIRTY_INODE);
+@@ -174,19 +175,30 @@ static void fuse_evict_inode(struct inode *inode)
+ 	 */
+ 	if (FUSE_IS_DAX(inode))
+ 		fuse_dax_inode_cleanup(inode);
++	/*
++	 * Must be done unconditionally as well: on a submount unmount the
++	 * connection stays alive and no FUSE_DESTROY is sent, so without
++	 * this the server keeps the lookup counts of every inode in the
++	 * submount for the lifetime of the connection.  The
++	 * fuse_submount_lookup object is freed nowhere else, so skipping it
++	 * leaks that too.  On a full unmount or an aborted connection the
++	 * input queue is already disconnected, so fuse_queue_forget()
++	 * just frees the forget.  A failed mount does not disconnect the
++	 * queue, but the only inode it evicts is the root, which carries
++	 * neither a lookup count nor a submount lookup.
++	 */
++	if (fi->nlookup) {
++		fuse_queue_forget(fc, fi->forget, fi->nodeid,
++				  fi->nlookup);
++		fi->forget = NULL;
++	}
++
++	if (fi->submount_lookup) {
++		fuse_cleanup_submount_lookup(fc, fi->submount_lookup);
++		fi->submount_lookup = NULL;
++	}
++
+ 	if (inode->i_sb->s_flags & SB_ACTIVE) {
+-		struct fuse_conn *fc = get_fuse_conn(inode);
+-
+-		if (fi->nlookup) {
+-			fuse_queue_forget(fc, fi->forget, fi->nodeid,
+-					  fi->nlookup);
+-			fi->forget = NULL;
+-		}
+-
+-		if (fi->submount_lookup) {
+-			fuse_cleanup_submount_lookup(fc, fi->submount_lookup);
+-			fi->submount_lookup = NULL;
+-		}
+ 		/*
+ 		 * Evict of non-deleted inode may race with outstanding
+ 		 * LOOKUP/READDIRPLUS requests and result in inconsistency when
+-- 
+2.47.3
+

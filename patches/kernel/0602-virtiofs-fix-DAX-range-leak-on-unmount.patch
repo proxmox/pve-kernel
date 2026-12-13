@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Miklos Szeredi <mszeredi@redhat.com>
+Date: Tue, 24 Nov 2026 17:03:31 +0100
+Subject: [PATCH] virtiofs: fix DAX range leak on unmount
+
+generic_shutdown_super() clears SB_ACTIVE before calling evict_inodes(),
+so at unmount time fuse_evict_inode() skipped fuse_vdax_inode_cleanup()
+for every remaining inode.  The DAX ranges owned by those inodes stay on
+fc->vdax->busy_ranges instead of being returned to the free pool, and
+fuse_vdax_conn_free() only frees free_ranges before kfree()ing the
+connection, so the busy fuse_dax_mapping objects are leaked.  Nothing
+warns about it: fuse_free_inode() kfree()s fi->vdax without checking
+that the interval tree is empty.
+
+Call fuse_vdax_inode_cleanup() regardless of SB_ACTIVE.  That is what
+virtio_fs_conn_destroy() has always assumed ("Soon evict_inodes() will
+be called which will free all memory ranges belonging to all inodes").
+Unlike the FORGET in the same block, which is pointless once DESTROY has
+been sent, the DAX cleanup is the only thing there that owns memory.
+
+On a full unmount virtio_fs_conn_destroy() has already run by the time
+evict_inodes() is called, so the FUSE_REMOVEMAPPING requests sent by
+fuse_vdax_inode_cleanup() fail with -ENOTCONN, which
+inode_reclaim_dmap_range() ignores.  On a submount unmount the
+connection is still alive and those requests are both valid and needed.
+
+Fixes: c2d0ad00d948 ("virtiofs: implement dax read/write operations")
+Cc: <stable@vger.kernel.org>
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/bug/linux-3b38f8c0-5e4a-4c21-87a6-4f96cc3cf147
+Reviewed-by: Li Wang <liwang@kylinos.cn>
+Reviewed-by: German Maglione <gmaglione@redhat.com>
+Signed-off-by: Miklos Szeredi <mszeredi@redhat.com>
+(cherry picked from commit af26326fe13156b7352d6fb31300322703f7d276)
+[TL: use 7.0 FUSE_IS_DAX() and fuse_dax_inode_cleanup() names]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fuse/inode.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/fs/fuse/inode.c b/fs/fuse/inode.c
+index ccc9861002da2..3dbeee0c0ca87 100644
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -167,11 +167,16 @@ static void fuse_evict_inode(struct inode *inode)
+ 
+ 	truncate_inode_pages_final(&inode->i_data);
+ 	clear_inode(inode);
++	/*
++	 * Must be done unconditionally: the DAX ranges owned by this inode
++	 * are freed nowhere else, so skipping this on an inactive
++	 * superblock would leak them.
++	 */
++	if (FUSE_IS_DAX(inode))
++		fuse_dax_inode_cleanup(inode);
+ 	if (inode->i_sb->s_flags & SB_ACTIVE) {
+ 		struct fuse_conn *fc = get_fuse_conn(inode);
+ 
+-		if (FUSE_IS_DAX(inode))
+-			fuse_dax_inode_cleanup(inode);
+ 		if (fi->nlookup) {
+ 			fuse_queue_forget(fc, fi->forget, fi->nodeid,
+ 					  fi->nlookup);
+-- 
+2.47.3
+

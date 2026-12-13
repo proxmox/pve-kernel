@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Filipe Manana <fdmanana@suse.com>
+Date: Wed, 25 Nov 2026 13:44:54 +0000
+Subject: [PATCH] btrfs: return -EIO when attempting to start/join transaction
+ after shutdown
+
+After shutting down the filesystem, if we attempt to start/join a
+transaction, we will return -EROFS since we don't have any code in
+transaction.c to explicitly check for the shutdown state, all we do is
+check if fs_info->fs_error is not zero, and if it's not, return -EROFS.
+
+Everywhere else in the code base we return -EIO if btrfs_is_shutdown()
+returns true. Probably applications don't care about -EIO versus -EROFS
+but this can trigger very sporadic failures in test generic/623 which
+does this:
+
+   xfs_io -x -c "mmap 0 4k" \
+             -c "mwrite 0 4k" \
+             -c shutdown \
+             -c fsync \
+             -c "mwrite 0 4k" $file
+
+and expects the fsync to fail with -EIO, which normally does since by
+the time the fsync is called there's usually delalloc from the mmap write
+and when fsync flushes delalloc, it gets -EIO which comes from
+cow_file_range(), where we return -EIO when btrfs_is_shutdown() returns
+true and it gets propagated up the call chain to the fsync code.
+
+However if delalloc happened to be flushed before fsync is called, due to
+memory pressure, then when fsync flushes delalloc it does not get any
+error since there is no more delalloc, but then when it attempts to start
+a transaction it gets -EROFS and returns it to user space. This makes
+generic/623 fail since it explicitly expects -EIO.
+
+So change the transaction code to return -EIO instead of -EROFS when the
+filesystem was shutdown. This avoids the very sporaric failures of
+generic/623 and makes the return value consistent.
+
+Reviewed-by: Qu Wenruo <wqu@suse.com>
+Signed-off-by: Filipe Manana <fdmanana@suse.com>
+Signed-off-by: David Sterba <dsterba@suse.com>
+(cherry picked from commit e5e5a4c1981ec44ede25fa2eb79d0d4cf5893bbe)
+[TL: adjust start_transaction() context without 7.4 ASSERT]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/btrfs/transaction.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/fs/btrfs/transaction.c b/fs/btrfs/transaction.c
+index 6413f2f1adc9f..a61cbc73a849a 100644
+--- a/fs/btrfs/transaction.c
++++ b/fs/btrfs/transaction.c
+@@ -276,7 +276,7 @@ static noinline int join_transaction(struct btrfs_fs_info *fs_info,
+ 	/* The file system has been taken offline. No new transactions. */
+ 	if (BTRFS_FS_ERROR(fs_info)) {
+ 		spin_unlock(&fs_info->trans_lock);
+-		return -EROFS;
++		return btrfs_is_shutdown(fs_info) ? -EIO : -EROFS;
+ 	}
+ 
+ 	cur_trans = fs_info->running_transaction;
+@@ -337,7 +337,7 @@ static noinline int join_transaction(struct btrfs_fs_info *fs_info,
+ 		btrfs_lockdep_release(fs_info, btrfs_trans_num_extwriters);
+ 		btrfs_lockdep_release(fs_info, btrfs_trans_num_writers);
+ 		kfree(cur_trans);
+-		return -EROFS;
++		return btrfs_is_shutdown(fs_info) ? -EIO : -EROFS;
+ 	}
+ 
+ 	cur_trans->fs_info = fs_info;
+@@ -623,7 +623,7 @@ start_transaction(struct btrfs_root *root, unsigned int num_items,
+ 	int ret;
+ 
+ 	if (BTRFS_FS_ERROR(fs_info))
+-		return ERR_PTR(-EROFS);
++		return ERR_PTR(btrfs_is_shutdown(fs_info) ? -EIO : -EROFS);
+ 
+ 	if (current->journal_info) {
+ 		WARN_ON(type & TRANS_EXTWRITERS);
+@@ -1118,7 +1118,7 @@ static int __btrfs_end_transaction(struct btrfs_trans_handle *trans,
+ 		if (TRANS_ABORTED(trans))
+ 			ret = trans->aborted;
+ 		else
+-			ret = -EROFS;
++			ret = btrfs_is_shutdown(info) ? -EIO : -EROFS;
+ 	}
+ 
+ 	kmem_cache_free(btrfs_trans_handle_cachep, trans);
+@@ -2355,7 +2355,7 @@ int btrfs_commit_transaction(struct btrfs_trans_handle *trans)
+ 		 */
+ 		if (BTRFS_FS_ERROR(fs_info)) {
+ 			spin_unlock(&fs_info->trans_lock);
+-			ret = -EROFS;
++			ret = btrfs_is_shutdown(fs_info) ? -EIO : -EROFS;
+ 			goto lockdep_release;
+ 		}
+ 	}
+-- 
+2.47.3
+
