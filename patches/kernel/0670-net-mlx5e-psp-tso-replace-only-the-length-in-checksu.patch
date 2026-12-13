@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Todd Freed <toddfreed@meta.com>
+Date: Mon, 23 Nov 2026 17:06:01 -0800
+Subject: [PATCH] net/mlx5e: psp: tso: replace only the length in checksum seed
+
+For PSP TCP with TSO:
+
+ - __tcp_transmit_skb() -> tcp_v6_send_check() or tcp_v4_send_check()
+   computes the checksum seed using the addresses on the socket and the
+   total length, then
+
+ - mlx5e_psp_handle_tx_skb() recomputes the checksum seed using
+   addresses from the packet's L3 header, and the length of one segment.
+
+The length difference is expected by the device. However, the difference
+in addresses is incorrect in cases where the L3 header daddr is an
+intermediate hop, for example:
+
+ - IPv4 source route option (IP_OPTIONS with LSRR or SSRR)
+ - IPv6 IPV6_RTHDR header (conceptually; IPv6 extension headers are not
+   properly supported on this path yet)
+
+In these cases every segment of the TSO packet goes out with a bad TCP
+checksum.
+
+The fix is to replace only the length in the seed which TCP had already
+computed. This is also what tcp_gso_segment() does.
+
+Tested on ConnectX-7, with a PSP TCP socket whose IPv4 loose source
+route's first hop isn't the final destination, and the peer checking
+TCP checksums in software.
+
+Fixes: e5a1861a298e ("net/mlx5e: Implement PSP Tx data path")
+Acked-by: Daniel Zahka <daniel.zahka@gmail.com>
+Reviewed-by: Dragos Tatulea <dtatulea@nvidia.com>
+Cc: stable@vger.kernel.org
+Signed-off-by: Todd Freed <toddfreed@meta.com>
+Link: https://patch.msgid.link/20261124010601.3995693-10-toddfreed@meta.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 2e45e2a99a7e93fcc48d679c13824f028f411f48)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ .../mellanox/mlx5/core/en_accel/psp_rxtx.c    | 19 ++++++++-----------
+ 1 file changed, 8 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx5/core/en_accel/psp_rxtx.c b/drivers/net/ethernet/mellanox/mlx5/core/en_accel/psp_rxtx.c
+index ef7f5338540fd..2e1c9e214e0b2 100644
+--- a/drivers/net/ethernet/mellanox/mlx5/core/en_accel/psp_rxtx.c
++++ b/drivers/net/ethernet/mellanox/mlx5/core/en_accel/psp_rxtx.c
+@@ -188,18 +188,15 @@ bool mlx5e_psp_handle_tx_skb(struct net_device *netdev,
+ 		return false;
+ 	}
+ 	if (skb_is_gso(skb)) {
+-		int len = skb_shinfo(skb)->gso_size + inner_tcp_hdrlen(skb);
+-		struct tcphdr *th = inner_tcp_hdr(skb);
++		u32 seg_len = skb_shinfo(skb)->gso_size + inner_tcp_hdrlen(skb);
++		u32 len = skb->len - skb_inner_transport_offset(skb);
+ 
+-		if (skb->protocol == htons(ETH_P_IP)) {
+-			const struct iphdr *ip = ip_hdr(skb);
+-
+-			th->check = ~tcp_v4_check(len, ip->saddr, ip->daddr, 0);
+-		} else {
+-			const struct ipv6hdr *ip6 = ipv6_hdr(skb);
+-
+-			th->check = ~tcp_v6_check(len, &ip6->saddr, &ip6->daddr, 0);
+-		}
++		/* update just the length component of the checksum seed
++		 * tcp computed the seed with the total length, but mlx5
++		 * devices are expecting the segment length
++		 */
++		inet_proto_csum_replace4(&inner_tcp_hdr(skb)->check, skb,
++					 htonl(len), htonl(seg_len), true);
+ 	}
+ 
+ 	return true;
+-- 
+2.47.3
+

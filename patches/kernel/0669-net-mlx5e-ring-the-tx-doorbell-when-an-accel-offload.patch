@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Todd Freed <toddfreed@meta.com>
+Date: Mon, 23 Nov 2026 17:05:53 -0800
+Subject: [PATCH] net/mlx5e: ring the tx doorbell when an accel offload drops a
+ packet
+
+When mlx5e_accel_tx_begin() drops the skb, e.g. because PSP can't
+encapsulate it, mlx5e_xmit() returns without posting anything. The skbs
+before it in a bulk dequeue may have been posted with xmit_more, which
+defers the doorbell to the next one, and an MPWQE session may be open.
+The device then doesn't see them until the next transmit on that SQ, and
+since the queue isn't stopped, the TX watchdog doesn't fire.
+
+Flush the SQ on this drop like the DMA error paths do: close the MPWQE
+session, post a NOP and ring the doorbell.
+
+mlx5e_tx_flush() doesn't check whether the NOP leaves less than
+stop_room in the SQ. For the DMA error paths that is rare, but a run of
+offload drops would post NOPs without stopping the queue, and could
+overrun WQEs in flight. So check it in mlx5e_tx_flush(), like the other
+producers do. The completion of the NOP wakes the queue again.
+
+The next patch makes the PSP drop reachable from user space, with an
+IPv6 extension header set on a PSP socket.
+
+Fixes: 2ac9cfe78223 ("net/mlx5e: IPSec, Add Innova IPSec offload TX data path")
+Reviewed-by: Dragos Tatulea <dtatulea@nvidia.com>
+Cc: stable@vger.kernel.org
+Signed-off-by: Todd Freed <toddfreed@meta.com>
+Reviewed-by: Tariq Toukan <tariqt@nvidia.com>
+Link: https://patch.msgid.link/20261124010601.3995693-2-toddfreed@meta.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit bfc41dd2f61c24a880d3088ff2e2cc64469cbc32)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/mellanox/mlx5/core/en_tx.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx5/core/en_tx.c b/drivers/net/ethernet/mellanox/mlx5/core/en_tx.c
+index 9f0272649fa1e..542a6d14e0db8 100644
+--- a/drivers/net/ethernet/mellanox/mlx5/core/en_tx.c
++++ b/drivers/net/ethernet/mellanox/mlx5/core/en_tx.c
+@@ -365,6 +365,7 @@ static void mlx5e_tx_flush(struct mlx5e_txqsq *sq)
+ 	};
+ 
+ 	wqe = mlx5e_post_nop(&sq->wq, sq->sqn, &sq->pc);
++	mlx5e_tx_check_stop(sq);
+ 	mlx5e_notify_hw(&sq->wq, sq->pc, sq->uar_map, &wqe->ctrl);
+ }
+ 
+@@ -672,8 +673,13 @@ netdev_tx_t mlx5e_xmit(struct sk_buff *skb, struct net_device *dev)
+ 	}
+ 
+ 	/* May send SKBs and WQEs. */
+-	if (unlikely(!mlx5e_accel_tx_begin(dev, sq, skb, &accel)))
++	if (unlikely(!mlx5e_accel_tx_begin(dev, sq, skb, &accel))) {
++		/* The skb was dropped: ring the doorbell which the previous
++		 * ones may have deferred to it
++		 */
++		mlx5e_tx_flush(sq);
+ 		return NETDEV_TX_OK;
++	}
+ 
+ 	mlx5e_sq_xmit_prepare(sq, skb, &accel, &attr);
+ 
+-- 
+2.47.3
+

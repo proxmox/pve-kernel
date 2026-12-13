@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Li RongQing <lirongqing@baidu.com>
+Date: Thu, 3 Dec 2026 16:13:38 +0800
+Subject: [PATCH] ice: Fix uninitialized ndlist in ice_lag_rebuild()
+
+ice_lag_rebuild() only populates ndlist on the non-primary path, yet it
+unconditionally passes ndlist to ice_lag_destroy_netdev_list() on exit.
+When rebuilding on a primary interface, ndlist.node is never initialized
+and the cleanup path walks uninitialized stack memory, passing bogus
+pointers to kfree().
+
+Keep ndlist local to the block that actually needs it and build, use and
+destroy it there. This removes the need to initialize a list head that
+the primary path never touches.
+
+Found by code review and compile-tested only
+
+Fixes: 3579aa86fb40 ("ice: update reset path for SRIOV LAG support")
+Signed-off-by: Li RongQing <lirongqing@baidu.com>
+Reviewed-by: Aleksandr Loktionov <aleksandr.loktionov@intel.com>
+Reviewed-by: Daniel Machon <daniel.machon@microchip.com>
+Acked-by: Przemek Kitszel <przemyslaw.kitszel@intel.com>
+Link: https://patch.msgid.link/20261203081338.2175-1-lirongqing@baidu.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 4cb319e4c63cc393532eb33d4560b700e2fb7f14)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/ice/ice_lag.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/intel/ice/ice_lag.c b/drivers/net/ethernet/intel/ice/ice_lag.c
+index 08a17ded0ad55..8f7838007dcb4 100644
+--- a/drivers/net/ethernet/intel/ice/ice_lag.c
++++ b/drivers/net/ethernet/intel/ice/ice_lag.c
+@@ -2699,7 +2699,6 @@ void ice_deinit_lag(struct ice_pf *pf)
+  */
+ void ice_lag_rebuild(struct ice_pf *pf)
+ {
+-	struct ice_lag_netdev_list ndlist;
+ 	struct ice_lag *lag, *prim_lag;
+ 	u8 act_port, loc_port;
+ 
+@@ -2712,8 +2711,11 @@ void ice_lag_rebuild(struct ice_pf *pf)
+ 	if (lag->primary) {
+ 		prim_lag = lag;
+ 	} else {
++		struct ice_lag_netdev_list ndlist;
++
+ 		ice_lag_build_netdev_list(lag, &ndlist);
+ 		prim_lag = ice_lag_find_primary(lag);
++		ice_lag_destroy_netdev_list(lag, &ndlist);
+ 	}
+ 
+ 	if (!prim_lag) {
+@@ -2746,7 +2748,6 @@ void ice_lag_rebuild(struct ice_pf *pf)
+ 
+ 	ice_clear_rdma_cap(pf);
+ lag_rebuild_out:
+-	ice_lag_destroy_netdev_list(lag, &ndlist);
+ 	mutex_unlock(&pf->lag_mutex);
+ }
+ 
+-- 
+2.47.3
+
