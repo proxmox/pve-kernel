@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ido Schimmel <idosch@nvidia.com>
+Date: Mon, 7 Dec 2026 18:01:21 +0200
+Subject: [PATCH] ipv6: Do not insert a route whose nexthop device left the
+ netns
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Since commit 8e5f1bb81274 ("ipv6: Narrow down RCU critical section in
+inet6_rtm_newroute()."), nothing prevents the nexthop device of a route
+from being moved to another netns between the time the device is looked
+up and the time the route is inserted into the FIB. If the route is
+inserted after __dev_change_net_namespace() flushed the routes using the
+device from the old netns, the route is left in the old netns pointing
+to a device in another netns.
+
+Such a route is never flushed, so the device reference is leaked and
+the route's cached dsts can be used after the device's netns is freed.
+An unprivileged user can trigger a use-after-free of the freed netns
+from its own network namespace [1].
+
+Fix by checking under the table lock that the nexthop device is still
+listed in the netns before inserting the route. The device is unlisted
+before the routes are flushed and both the flush and the insertion take
+the table lock, so either the insertion sees the device as unlisted or
+the flush sees the route. Checking dev_net(dev) is not enough as it is
+only updated after the routes are flushed.
+
+Do the check in fib6_add() so that it covers all the RTNL-less callers:
+RTM_NEWROUTE (single path and multipath), SIOCADDRT and anycast joins.
+fib6_add() is called with BH disabled, so dev_get_by_index_rcu() can be
+used without rcu_read_lock().
+
+[1]
+BUG: KASAN: slab-use-after-free in xfrm_lookup_with_ifid (net/xfrm/xfrm_policy.c:3189)
+Read of size 2 at addr ffff88811665af40 by task ip6rt_netns_uaf/155
+
+CPU: 0 UID: 1000 PID: 155 Comm: ip6rt_netns_uaf [...]
+Call Trace:
+ <TASK>
+ kasan_report (mm/kasan/report.c:595)
+ xfrm_lookup_with_ifid (net/xfrm/xfrm_policy.c:3189)
+ xfrm_lookup_route (net/xfrm/xfrm_policy.c:3355)
+ ip6_dst_lookup_flow (net/ipv6/ip6_output.c:1299)
+ udpv6_sendmsg (net/ipv6/udp.c:1705)
+ __sys_sendto (net/socket.c:2283)
+ [...]
+
+Allocated by task 155:
+ copy_net_ns (net/core/net_namespace.c:571)
+ create_new_namespaces (kernel/nsproxy.c:132)
+ unshare_nsproxy_namespaces (kernel/nsproxy.c:234)
+ ksys_unshare (kernel/fork.c:3321)
+ [...]
+
+Freed by task 59:
+ cleanup_net (net/core/net_namespace.c:722)
+ process_one_work (kernel/workqueue.c:3497)
+ worker_thread (kernel/workqueue.c:3580)
+ [...]
+
+The buggy address belongs to the object at ffff88811665a240
+ which belongs to the cache net_namespace of size 8320
+
+Fixes: 8e5f1bb81274 ("ipv6: Narrow down RCU critical section in inet6_rtm_newroute().")
+Fixes: eb1ac9ff6c4a ("ipv6: anycast: Don't hold RTNL for IPV6_JOIN_ANYCAST.")
+Cc: stable@vger.kernel.org
+Reported-by: Özgün Kültekin <ozgunkultekin@gmail.com>
+Signed-off-by: Ido Schimmel <idosch@nvidia.com>
+Reviewed-by: Xuanqiang Luo <luoxuanqiang@kylinos.cn>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261207160121.679151-1-idosch@nvidia.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 542ad8622023155ced4f0b57d24226563a89d405)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/ip6_fib.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/net/ipv6/ip6_fib.c b/net/ipv6/ip6_fib.c
+index 9d85782cff8d7..c64f52021d236 100644
+--- a/net/ipv6/ip6_fib.c
++++ b/net/ipv6/ip6_fib.c
+@@ -1481,6 +1481,13 @@ int fib6_add(struct fib6_node *root, struct fib6_info *rt,
+ 	if (!allow_create && !replace_required)
+ 		pr_warn("RTM_NEWROUTE with no NLM_F_CREATE or NLM_F_REPLACE\n");
+ 
++	if (!rt->nh &&
++	    dev_get_by_index_rcu(info->nl_net, rt->fib6_nh->fib_nh_oif) !=
++	    rt->fib6_nh->fib_nh_dev) {
++		NL_SET_ERR_MSG(extack, "Nexthop device has been removed");
++		return -ENODEV;
++	}
++
+ 	fn = fib6_add_1(info->nl_net, table, root,
+ 			&rt->fib6_dst.addr, rt->fib6_dst.plen,
+ 			offsetof(struct fib6_info, fib6_dst), allow_create,
+-- 
+2.47.3
+

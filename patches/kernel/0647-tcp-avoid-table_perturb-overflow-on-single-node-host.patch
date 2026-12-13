@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amir Hosseini <me@amir.fyi>
+Date: Wed, 2 Dec 2026 19:35:03 +0000
+Subject: [PATCH] tcp: avoid table_perturb overflow on single node hosts
+
+Since commit e67b72b90b7e ("tcp: use alloc_large_system_hash() to
+allocate table_perturb"), table_perturb comes from
+alloc_large_system_hash(). On 64-bit hosts with more than one node with
+memory, hashdist is set and the table comes from vmalloc_huge().
+Everywhere else it needs one contiguous 256KB block.
+
+When that block isn't there, for example after many HugeTLB pages were
+reserved at boot, alloc_large_system_hash() retries with smaller sizes
+and ignores low_limit. The caller is never told. __inet_hash_connect()
+still uses all INET_TABLE_PERTURB_SIZE entries, so the first connect()
+writes past the end of the table.
+
+I hit this on a single node QEMU guest with KASAN, using fail_page_alloc
+to fail just this allocation. The table was halved to 32768 entries and
+the kernel crashed on the first connect().
+
+Switch to kvmalloc_array(). If a contiguous block is free, the table
+comes from the linear map. If not, kvmalloc_array() falls back to
+vmalloc(). Either way the table keeps its full size.
+
+kvmalloc_array() was also proposed in 2022, but
+alloc_large_system_hash() was picked because it spread the table across
+NUMA nodes. That changed with commit a06157804399 ("mm/vmalloc: request
+large order pages from buddy allocator"). Now vmalloc() takes the whole
+table as one block from one node when it can, and only spreads the
+pages when there is no such block. That is the same case where
+kvmalloc_array() falls back to vmalloc(), so NUMA hosts lose nothing.
+
+Fixes: e67b72b90b7e ("tcp: use alloc_large_system_hash() to allocate table_perturb")
+Cc: stable@vger.kernel.org
+Suggested-by: Mike Rapoport <rppt@kernel.org>
+Link: https://lore.kernel.org/all/aw7fxwCeHX5jFYW1@kernel.org/
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Amir Hosseini <me@amir.fyi>
+Acked-by: Mike Rapoport (Microsoft) <rppt@kernel.org>
+Acked-by: Muchun Song (ByteDance) <muchun.song@linux.dev>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261202-tcp-perturb-kvmalloc-v2-1-03af5be7b237@amir.fyi
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit e9d9699e23504269824e7dbb9272576ced3d3b64)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/inet_hashtables.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/net/ipv4/inet_hashtables.c b/net/ipv4/inet_hashtables.c
+index 0198cd6309f52..6d054ee34d614 100644
+--- a/net/ipv4/inet_hashtables.c
++++ b/net/ipv4/inet_hashtables.c
+@@ -1286,12 +1286,10 @@ void __init inet_hashinfo2_init(struct inet_hashinfo *h, const char *name,
+ 	init_hashinfo_lhash2(h);
+ 
+ 	/* this one is used for source ports of outgoing connections */
+-	table_perturb = alloc_large_system_hash("Table-perturb",
+-						sizeof(*table_perturb),
+-						INET_TABLE_PERTURB_SIZE,
+-						0, 0, NULL, NULL,
+-						INET_TABLE_PERTURB_SIZE,
+-						INET_TABLE_PERTURB_SIZE);
++	table_perturb = kvmalloc_array(INET_TABLE_PERTURB_SIZE,
++				       sizeof(*table_perturb), GFP_KERNEL);
++	if (!table_perturb)
++		panic("TCP: failed to alloc table_perturb");
+ }
+ 
+ int inet_hashinfo2_init_mod(struct inet_hashinfo *h)
+-- 
+2.47.3
+

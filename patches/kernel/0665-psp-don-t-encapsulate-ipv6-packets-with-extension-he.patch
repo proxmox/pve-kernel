@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Todd Freed <toddfreed@meta.com>
+Date: Mon, 23 Nov 2026 17:05:54 -0800
+Subject: [PATCH] psp: don't encapsulate ipv6 packets with extension headers
+
+psp_dev_encapsulate() inserts the UDP+PSP headers at the transport
+header, rewrites the protocol of the fixed IP header to UDP, and writes
+TCP as the PSP next header. So TCP must directly follow the fixed
+header.
+
+If the packet is an IPv6 packet with extension headers, UDP+PSP is
+placed after them, but the next header indicating the L4 protocol is on
+the last extension header in the chain, not in the fixed header.
+Therefore this produces a malformed packet.
+
+In addition to being malformed, with mlx5 this kind of packet goes out
+unencrypted. Since the Tx association encodes intent to send encrypted
+packets, drop such packets instead.
+
+A PSP TCP socket emits such packets if certain socket options are set on
+it (e.g. IPV6_DSTOPTS). Refusing the combination of such socket options
+with a PSP association would be helpful but is not implemented here.
+Since extension headers can also come from a route, the datapath check
+is needed anyway.
+
+The check also covers IPv4: the L4 protocol must be TCP, and the
+transport header must follow the IP header and its options. Packets of
+a PSP TCP socket always pass it.
+
+Fixes: fc724515741a ("psp: provide encapsulation helper for drivers")
+Cc: stable@vger.kernel.org
+Signed-off-by: Todd Freed <toddfreed@meta.com>
+Link: https://patch.msgid.link/20261124010601.3995693-3-toddfreed@meta.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit ad1ce01d218acbf1fea40c8d5e4abf6f2f57c452)
+[TL: insert psp_dev_encap_ok() check directly in 7.0 psp_dev_encapsulate()]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/psp/psp_main.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/net/psp/psp_main.c b/net/psp/psp_main.c
+index a18ffb6b24ee2..a5a6dd1ee0378 100644
+--- a/net/psp/psp_main.c
++++ b/net/psp/psp_main.c
+@@ -218,6 +218,24 @@ static void psp_write_headers(struct net *net, struct sk_buff *skb, __be32 spi,
+ 	memset(&psph->iv, 0, sizeof(psph->iv));
+ }
+ 
++/* UDP+PSP goes in at the transport header, the protocol of the fixed IP
++ * header becomes UDP, and TCP the PSP next header: TCP must directly follow
++ * the fixed header. It doesn't with IPv6 extension headers, whose last one
++ * holds the L4 protocol.
++ */
++static bool psp_dev_encap_ok(const struct sk_buff *skb)
++{
++	u32 network_len = skb_network_header_len(skb);
++
++	if (skb->protocol == htons(ETH_P_IP))
++		return ip_hdr(skb)->protocol == IPPROTO_TCP &&
++		       network_len == ip_hdrlen(skb);
++	if (skb->protocol == htons(ETH_P_IPV6))
++		return ipv6_hdr(skb)->nexthdr == IPPROTO_TCP &&
++		       network_len == sizeof(struct ipv6hdr);
++	return false;
++}
++
+ /* Encapsulate a TCP packet with PSP by adding the UDP+PSP headers and filling
+  * them in.
+  */
+@@ -228,6 +246,9 @@ bool psp_dev_encapsulate(struct net *net, struct sk_buff *skb, __be32 spi,
+ 	u32 ethr_len = skb_mac_header_len(skb);
+ 	u32 bufflen = ethr_len + network_len;
+ 
++	if (!psp_dev_encap_ok(skb))
++		return false;
++
+ 	if (skb_cow_head(skb, PSP_ENCAP_HLEN))
+ 		return false;
+ 
+-- 
+2.47.3
+

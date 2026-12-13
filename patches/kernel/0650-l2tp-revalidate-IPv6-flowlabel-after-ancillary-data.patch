@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ruide Cao <caoruide123@gmail.com>
+Date: Mon, 30 Nov 2026 11:02:20 +0800
+Subject: [PATCH] l2tp: revalidate IPv6 flowlabel after ancillary data
+
+l2tp_ip6_sendmsg() looks up the flowlabel named by
+sockaddr_l2tpip6.l2tp_flowinfo before parsing ancillary data. An
+IPV6_FLOWINFO cmsg can then replace fl6.flowlabel, but the ownership
+lookup after ip6_datagram_send_ctl() is skipped when a flowlabel
+reference is already held. A socket can therefore name a label it owns
+in the sockaddr, override it with another socket's exclusive label in
+the cmsg, and transmit the exclusive label, while fl6_merge_options()
+still uses the options of the stale label.
+
+Release the old reference when the final label differs from the one
+already held, and look up the final label before transmission.
+
+Fixes: a32e0eec7042 ("l2tp: introduce L2TPv3 IP encapsulation support for IPv6")
+Cc: stable@vger.kernel.org
+Reported-by: Vega <vega@nebusec.ai>
+Signed-off-by: Ruide Cao <caoruide123@gmail.com>
+Signed-off-by: Ren Wei <weir@nebusec.ai>
+Link: https://patch.msgid.link/01d770713a6fd42467f0d955a556149632bb9c4e.1795693858.git.caoruide123@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 83adde8bf05c2a20e149ea22cb24a385d9b107aa)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/l2tp/l2tp_ip6.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/net/l2tp/l2tp_ip6.c b/net/l2tp/l2tp_ip6.c
+index bdaae1b64d25a..be1fd51581bc3 100644
+--- a/net/l2tp/l2tp_ip6.c
++++ b/net/l2tp/l2tp_ip6.c
+@@ -600,6 +600,11 @@ static int l2tp_ip6_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
+ 			fl6_sock_release(flowlabel);
+ 			return err;
+ 		}
++		if (flowlabel &&
++		    flowlabel->label != (fl6.flowlabel & IPV6_FLOWLABEL_MASK)) {
++			fl6_sock_release(flowlabel);
++			flowlabel = NULL;
++		}
+ 		if ((fl6.flowlabel & IPV6_FLOWLABEL_MASK) && !flowlabel) {
+ 			flowlabel = fl6_sock_lookup(sk, fl6.flowlabel);
+ 			if (IS_ERR(flowlabel))
+-- 
+2.47.3
+

@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kyuwon Cho <kyuwoncho18@gmail.com>
+Date: Mon, 30 Nov 2026 14:56:15 +0900
+Subject: [PATCH] ip_gre: clear the optional GRE fields in ipgre_header()
+
+ipgre_header() pushes the outer IPv4 header and t->hlen bytes of GRE
+header, but fills in only the IPv4 header and the base GRE header. When
+the tunnel sends a checksum, a key or a sequence number, those fields
+keep whatever was in the skb's headroom, and a packet socket bound to
+the device copies them to user space.
+
+Clear the whole header before filling it in.
+
+Fixes: 1da177e4c3f4 ("Linux-2.6.12-rc2")
+Suggested-by: Ido Schimmel <idosch@nvidia.com>
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Kyuwon Cho <kyuwoncho18@gmail.com>
+Link: https://patch.msgid.link/f47cbe20b0581760174e281f0b457d2cd8f57337.1795755931.git.kyuwoncho18@gmail.com
+Reviewed-by: Ido Schimmel <idosch@nvidia.com>
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 480e4c7108fbb9f6487ccaf7d3ca1b7cbfbb3224)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/ip_gre.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/net/ipv4/ip_gre.c b/net/ipv4/ip_gre.c
+index 7df1ada13c2a1..d600d7c44ff51 100644
+--- a/net/ipv4/ip_gre.c
++++ b/net/ipv4/ip_gre.c
+@@ -906,6 +906,7 @@ static int ipgre_header(struct sk_buff *skb, struct net_device *dev,
+ 		return -needed;
+ 
+ 	iph = skb_push(skb, needed);
++	memset(iph, 0, needed);
+ 	greh = (struct gre_base_hdr *)(iph+1);
+ 	greh->flags = gre_tnl_flags_to_gre_flags(t->parms.o_flags);
+ 	greh->protocol = htons(type);
+-- 
+2.47.3
+

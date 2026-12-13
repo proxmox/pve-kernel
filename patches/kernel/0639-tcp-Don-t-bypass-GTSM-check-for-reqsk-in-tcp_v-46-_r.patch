@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kuniyuki Iwashima <kuniyu@google.com>
+Date: Sat, 28 Nov 2026 08:06:15 +0000
+Subject: [PATCH] tcp: Don't bypass GTSM check for reqsk in tcp_v[46]_rcv().
+
+The cited commit added TCP_NEW_SYN_RECV handling just before
+the GTSM check in tcp_v[46]_rcv().
+
+Without this patch, we cannot see SYN+ACK in the script below
+because the ACK with TTL 10 completes 3WHS.
+
+  --ip_version=ipv4
+   0 socket(..., SOCK_STREAM|SOCK_NONBLOCK, IPPROTO_TCP) = 3
+  +0 setsockopt(3, SOL_IP, IP_MINTTL, [250], 4) = 0
+  +0 bind(3, ..., ...) = 0
+  +0 listen(3, 10) = 0
+  +0 < (ttl 255) S 0:0(0) win 65535 <mss 1460,nop,nop,sackOK>
+  +0 > S. 0:0(0) ack 1 <...>
+  +0 < (ttl 10) . 1:1(0) ack 1 win 65535
+  +1 > S. 0:0(0) ack 1 <...>
+
+Let's restore GTSM check for reqsk in tcp_v[46]_rcv().
+
+Fixes: 079096f103fa ("tcp/dccp: install syn_recv requests into ehash table")
+Signed-off-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261128080700.3828378-4-kuniyu@google.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit d988860c93294ec9d4e71cc63a0c630ce9303547)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/tcp_ipv4.c | 10 ++++++++--
+ net/ipv6/tcp_ipv6.c |  9 +++++++--
+ 2 files changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/net/ipv4/tcp_ipv4.c b/net/ipv4/tcp_ipv4.c
+index 3cee847b160b2..41c4fdee20694 100644
+--- a/net/ipv4/tcp_ipv4.c
++++ b/net/ipv4/tcp_ipv4.c
+@@ -2215,12 +2215,18 @@ int tcp_v4_rcv(struct sk_buff *skb)
+ 		struct sock *nsk;
+ 
+ 		sk = req->rsk_listener;
+-		if (!xfrm4_policy_check(sk, XFRM_POLICY_IN, skb))
++
++		if (static_branch_unlikely(&ip4_min_ttl) &&
++		    iph->ttl < READ_ONCE(inet_sk(sk)->min_ttl)) {
++			__NET_INC_STATS(net, LINUX_MIB_TCPMINTTLDROP);
++			drop_reason = SKB_DROP_REASON_TCP_MINTTL;
++		} else if (!xfrm4_policy_check(sk, XFRM_POLICY_IN, skb)) {
+ 			drop_reason = SKB_DROP_REASON_XFRM_POLICY;
+-		else
++		} else {
+ 			drop_reason = tcp_inbound_hash(sk, req, skb,
+ 						       &iph->saddr, &iph->daddr,
+ 						       AF_INET, dif, sdif);
++		}
+ 		if (unlikely(drop_reason)) {
+ 			sk_drops_skbadd(sk, skb);
+ 			reqsk_put(req);
+diff --git a/net/ipv6/tcp_ipv6.c b/net/ipv6/tcp_ipv6.c
+index 57406584c68f5..0926309e0512f 100644
+--- a/net/ipv6/tcp_ipv6.c
++++ b/net/ipv6/tcp_ipv6.c
+@@ -1755,12 +1755,17 @@ INDIRECT_CALLABLE_SCOPE int tcp_v6_rcv(struct sk_buff *skb)
+ 		struct sock *nsk;
+ 
+ 		sk = req->rsk_listener;
+-		if (!xfrm6_policy_check(sk, XFRM_POLICY_IN, skb))
++		if (static_branch_unlikely(&ip6_min_hopcount) &&
++		    hdr->hop_limit < READ_ONCE(tcp_inet6_sk(sk)->min_hopcount)) {
++			__NET_INC_STATS(net, LINUX_MIB_TCPMINTTLDROP);
++			drop_reason = SKB_DROP_REASON_TCP_MINTTL;
++		} else if (!xfrm6_policy_check(sk, XFRM_POLICY_IN, skb)) {
+ 			drop_reason = SKB_DROP_REASON_XFRM_POLICY;
+-		else
++		} else {
+ 			drop_reason = tcp_inbound_hash(sk, req, skb,
+ 						       &hdr->saddr, &hdr->daddr,
+ 						       AF_INET6, dif, sdif);
++		}
+ 		if (drop_reason) {
+ 			sk_drops_skbadd(sk, skb);
+ 			reqsk_put(req);
+-- 
+2.47.3
+

@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xiang Mei <xmei5@asu.edu>
+Date: Sat, 28 Nov 2026 18:48:48 -0700
+Subject: [PATCH] udp: unlink GSO segments before per-segment receive
+
+udp_queue_rcv_skb() and udpv6_queue_rcv_skb() split a GSO packet into
+segments and pass them on one by one, but each segment still points to
+the next one via skb->next.  If the receiver sends the skb back out (the
+GTP echo responder does), the transmit path sends the whole chain, and
+the loop then uses segments it no longer owns:
+
+  Oops: general protection fault, ... address 0xdffffc0000000021: ...
+  KASAN: null-ptr-deref in range [0x0000000000000108-0x000000000000010f]
+  RIP: 0010:__xfrm_policy_check2.constprop.0 (./include/net/xfrm.h:1311)
+  Call Trace:
+   <IRQ>
+   udpv6_queue_rcv_one_skb (./include/net/xfrm.h:1353 net/ipv6/udp.c:820)
+   udpv6_queue_rcv_skb (net/ipv6/udp.c:899 net/ipv6/udp.c:885)
+   udp6_unicast_rcv_skb (net/ipv6/udp.c:1037)
+   ip6_protocol_deliver_rcu (net/ipv6/ip6_input.c:479)
+   ip6_input_finish (net/ipv6/ip6_input.c:538)
+   ip6_input (... net/ipv6/ip6_input.c:549)
+   ipv6_rcv (... net/ipv6/ip6_input.c:351)
+   __netif_receive_skb_one_core (net/core/dev.c:6451)
+   process_backlog (net/core/dev.c:6564 net/core/dev.c:6915)
+   __napi_poll (net/core/dev.c:8001)
+   net_rx_action (net/core/dev.c:8064 net/core/dev.c:8221)
+   handle_softirqs (kernel/softirq.c:669)
+   do_softirq.part.0 (kernel/softirq.c:569)
+   </IRQ>
+   ...
+   __local_bh_enable_ip (kernel/softirq.c:561 kernel/softirq.c:473)
+   __dev_queue_xmit (... net/core/dev.c:5135)
+   packet_sendmsg (net/packet/af_packet.c:3177 net/packet/af_packet.c:3209)
+   __sock_sendmsg (net/socket.c:800 net/socket.c:818)
+   __sys_sendto (net/socket.c:2283)
+   __x64_sys_sendto (net/socket.c:2290 net/socket.c:2286)
+   do_syscall_64 (arch/x86/entry/syscall_64.c:61 arch/x86/entry/syscall_64.c:89)
+   entry_SYSCALL_64_after_hwframe (arch/x86/entry/entry_64.S:121)
+  Kernel panic - not syncing: Fatal exception in interrupt
+
+Clear skb->next before passing each segment on, as the similar segment
+loops in ip_finish_output_gso() and ip6_finish_output_gso_slowpath_drop()
+already do.
+
+Cc: stable@vger.kernel.org
+Fixes: cf329aa42b66 ("udp: cope with UDP GRO packet misdirection")
+Reported-by: co+24977a105aa177de@bugs.sh
+Signed-off-by: Xiang Mei <xmei5@asu.edu>
+Link: https://patch.msgid.link/20261129014848.3203646-1-xmei5@asu.edu
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit a5b9826329a6c87b12eab6f5b1ac342f3f85240f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/udp.c | 1 +
+ net/ipv6/udp.c | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/net/ipv4/udp.c b/net/ipv4/udp.c
+index 8473675633dea..d29e1a6afd877 100644
+--- a/net/ipv4/udp.c
++++ b/net/ipv4/udp.c
+@@ -2579,6 +2579,7 @@ static int udp_queue_rcv_skb(struct sock *sk, struct sk_buff *skb)
+ 	__skb_push(skb, -skb_mac_offset(skb));
+ 	segs = udp_rcv_segment(sk, skb, true);
+ 	skb_list_walk_safe(segs, skb, next) {
++		skb_mark_not_on_list(skb);
+ 		__skb_pull(skb, skb_transport_offset(skb));
+ 
+ 		udp_post_segment_fix_csum(skb);
+diff --git a/net/ipv6/udp.c b/net/ipv6/udp.c
+index 4d83011439514..4e7c97f2f85e4 100644
+--- a/net/ipv6/udp.c
++++ b/net/ipv6/udp.c
+@@ -941,6 +941,7 @@ static int udpv6_queue_rcv_skb(struct sock *sk, struct sk_buff *skb)
+ 	__skb_push(skb, -skb_mac_offset(skb));
+ 	segs = udp_rcv_segment(sk, skb, false);
+ 	skb_list_walk_safe(segs, skb, next) {
++		skb_mark_not_on_list(skb);
+ 		__skb_pull(skb, skb_transport_offset(skb));
+ 
+ 		udp_post_segment_fix_csum(skb);
+-- 
+2.47.3
+

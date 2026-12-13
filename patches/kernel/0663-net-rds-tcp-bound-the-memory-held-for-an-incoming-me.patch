@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weidong Wang <weidongw@illinois.edu>
+Date: Tue, 1 Dec 2026 23:23:35 -0600
+Subject: [PATCH] net/rds: tcp: bound the memory held for an incoming message
+
+rds_tcp_data_recv() queues pskb_extract() clones on the incoming
+message until h_len bytes, taken from the peer's header, have arrived.
+The clones are not charged to the socket, so a peer can make the
+receiver hold up to 4 GiB by announcing a large h_len, or over 1 GiB
+for a 1 MiB message sent one byte per segment, as each clone keeps the
+truesize of the skb it was cut from.
+
+Drop the connection when h_len exceeds RDS_MAX_MSG_SIZE, the limit
+rds_sendmsg() enforces since v4.11, and discard the rest of the stream
+until shutdown. Copy, rather than clone, pieces smaller than a quarter
+of their skb's truesize, appending to a linear skb until it is full, so
+that a message holds at most about four times its size.
+
+Found by an AI code review agent and reproduced under QEMU. The fix and
+changelog were drafted with AI assistance (Claude), then reviewed and
+tested by the submitter.
+
+Fixes: 70041088e3b9 ("RDS: Add TCP transport to RDS")
+Cc: stable@vger.kernel.org
+Cc: Zijie Zhao <zijie4@illinois.edu>
+Signed-off-by: Weidong Wang <weidongw@illinois.edu>
+Reviewed-by: Allison Henderson <achender@kernel.org>
+Link: https://patch.msgid.link/20261201-h047-send-v3-1-a70043d448b1@illinois.edu
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 9015a3b827aebccbc8d410acecec29915b780b54)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/rds/tcp.h      |  1 +
+ net/rds/tcp_recv.c | 66 +++++++++++++++++++++++++++++++++++++++++-----
+ 2 files changed, 61 insertions(+), 6 deletions(-)
+
+diff --git a/net/rds/tcp.h b/net/rds/tcp.h
+index 39c86347188c1..2bdff97c815be 100644
+--- a/net/rds/tcp.h
++++ b/net/rds/tcp.h
+@@ -22,6 +22,7 @@ struct rds_tcp_net {
+ struct rds_tcp_incoming {
+ 	struct rds_incoming	ti_inc;
+ 	struct sk_buff_head	ti_skb_list;
++	bool			ti_tail_copy;	/* last skb is a copy, can be appended to */
+ };
+ 
+ struct rds_tcp_connection {
+diff --git a/net/rds/tcp_recv.c b/net/rds/tcp_recv.c
+index 49f96ee0c40f6..cc8e04f6f3a72 100644
+--- a/net/rds/tcp_recv.c
++++ b/net/rds/tcp_recv.c
+@@ -147,6 +147,15 @@ static void rds_tcp_cong_recv(struct rds_connection *conn,
+ 	rds_cong_map_updated(map, ~(u64) 0);
+ }
+ 
++/*
++ * A clone made by pskb_extract() keeps the truesize of the skb it is cut
++ * from, however few bytes it holds, and none of it is charged to a socket.
++ * Pieces smaller than a quarter of that are copied instead, and once a
++ * copy has started, data is appended to it until it is full. A message
++ * then holds at most about four times its size.
++ */
++#define RDS_TCP_MAX_CLONE_RATIO	4
++
+ struct rds_tcp_desc_arg {
+ 	struct rds_conn_path *conn_path;
+ 	gfp_t gfp;
+@@ -189,6 +198,7 @@ static int rds_tcp_data_recv(read_descriptor_t *desc, struct sk_buff *skb,
+ 			 * we've already serialized at a higher level.
+ 			 */
+ 			skb_queue_head_init(&tinc->ti_skb_list);
++			tinc->ti_tail_copy = false;
+ 		}
+ 
+ 		if (left && tc->t_tinc_hdr_rem) {
+@@ -210,20 +220,64 @@ static int rds_tcp_data_recv(read_descriptor_t *desc, struct sk_buff *skb,
+ 					be32_to_cpu(tinc->ti_inc.i_hdr.h_len);
+ 				tinc->ti_inc.i_rx_lat_trace[RDS_MSG_RX_START] =
+ 					local_clock();
++				/*
++				 * The payload is queued on tinc until the
++				 * whole message has arrived, so a peer must
++				 * not announce more than a sender is allowed
++				 * to send.
++				 */
++				if (tc->t_tinc_data_rem > RDS_MAX_MSG_SIZE)
++					rds_conn_path_drop(cp, false);
+ 			}
+ 		}
+ 
++		/*
++		 * After an oversized header the connection is being dropped:
++		 * consume and discard the rest of the stream until it is shut
++		 * down, so that the receive queue drains and the shutdown is
++		 * not held up.
++		 */
++		if (!tc->t_tinc_hdr_rem &&
++		    tc->t_tinc_data_rem > RDS_MAX_MSG_SIZE) {
++			left = 0;
++			break;
++		}
++
+ 		if (left && tc->t_tinc_data_rem) {
+ 			to_copy = min(tc->t_tinc_data_rem, left);
+ 
+-			clone = pskb_extract(skb, offset, to_copy, arg->gfp);
+-			if (!clone) {
+-				desc->error = -ENOMEM;
+-				goto out;
++			/* unreadable (devmem) frags can only be cloned */
++			clone = skb_peek_tail(&tinc->ti_skb_list);
++			if (skb_frags_readable(skb) &&
++			    ((tinc->ti_tail_copy && skb_tailroom(clone)) ||
++			     skb->truesize > RDS_TCP_MAX_CLONE_RATIO * to_copy)) {
++				if (!tinc->ti_tail_copy || !skb_tailroom(clone)) {
++					clone = alloc_skb(min_t(size_t,
++								tc->t_tinc_data_rem,
++								SKB_MAX_ORDER(0, 0)),
++							  arg->gfp);
++					if (!clone) {
++						desc->error = -ENOMEM;
++						goto out;
++					}
++					skb_queue_tail(&tinc->ti_skb_list, clone);
++					tinc->ti_tail_copy = true;
++				}
++				to_copy = min_t(size_t, to_copy,
++						skb_tailroom(clone));
++				skb_copy_bits(skb, offset,
++					      skb_put(clone, to_copy), to_copy);
++			} else {
++				clone = pskb_extract(skb, offset, to_copy,
++						     arg->gfp);
++				if (!clone) {
++					desc->error = -ENOMEM;
++					goto out;
++				}
++				skb_queue_tail(&tinc->ti_skb_list, clone);
++				tinc->ti_tail_copy = false;
+ 			}
+ 
+-			skb_queue_tail(&tinc->ti_skb_list, clone);
+-
+ 			rdsdebug("skb %p data %p len %d off %u to_copy %zu -> "
+ 				 "clone %p data %p len %d\n",
+ 				 skb, skb->data, skb->len, offset, to_copy,
+-- 
+2.47.3
+
