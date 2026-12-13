@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Date: Sat, 28 Nov 2026 12:48:44 -0500
+Subject: [PATCH] tap: clear the socket file pointer on release to fix a struct
+ file UAF
+
+tap_open() stores the file in the socket embedded in the tap_queue,
+and nothing has ever cleared it when the file is released. As in tun,
+a frame written to the fd keeps the socket alive after close(), and
+sk->sk_socket->file then points to a freed struct file.
+
+A frame written to a macvtap device on top of a bridge reaches
+nfnetlink_queue with the tap socket attached, and NFQA_CFG_F_UID_GID
+makes it read file->f_cred through that pointer, a use-after-free:
+
+  BUG: KASAN: slab-use-after-free in __nfqnl_enqueue_packet+0x33d0/0x38c0
+  Read of size 8 at addr ff1100000ff59a30 by task tap_nfqueue_uaf/272
+
+nfnetlink_queue reports the fsuid and fsgid it finds through f_cred, so
+once the freed memory has been reused for data the user controls, f_cred
+is an address of the user's choosing and the eight bytes stored there
+are returned: an arbitrary kernel memory read. This takes CAP_NET_ADMIN
+in the network namespace of the device and access to its /dev/tapN
+node, which is not world-accessible the way /dev/net/tun usually is.
+
+Fix this by clearing the pointer in tap_release(), as __sock_release()
+does for other sockets. vhost-net also uses the pointer, but only
+while it holds a reference to the file.
+
+Trees before v7.1 need the clear to be done under sk_callback_lock,
+which the netfilter readers still take there.
+
+Fixes: 501c774cb13c ("net/macvtap: add vhost support")
+Cc: stable@vger.kernel.org # needs adjustments for <= 7.0
+Signed-off-by: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Link: https://patch.msgid.link/20261128174844.53113-3-juanagusnicco@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 602cf8a57e5b474e23240e5c86c800691cff07cd)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tap.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/net/tap.c b/drivers/net/tap.c
+index 13319d833577a..f22c45a76b80a 100644
+--- a/drivers/net/tap.c
++++ b/drivers/net/tap.c
+@@ -517,6 +517,8 @@ static int tap_open(struct inode *inode, struct file *file)
+ static int tap_release(struct inode *inode, struct file *file)
+ {
+ 	struct tap_queue *q = file->private_data;
++
++	WRITE_ONCE(q->sock.file, NULL);
+ 	tap_put_queue(q);
+ 	return 0;
+ }
+-- 
+2.47.3
+

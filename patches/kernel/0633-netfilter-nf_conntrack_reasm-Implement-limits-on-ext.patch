@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pablo Neira Ayuso <pablo@netfilter.org>
+Date: Sun, 6 Dec 2026 17:58:29 +0100
+Subject: [PATCH] netfilter: nf_conntrack_reasm: Implement limits on extension
+ header parsing
+
+find_prev_fhdr() is modeled after ipv6_skip_exthdr(), implement limit
+checks here too. This patch is an extension of commit 3744b0964d52
+("ipv6: Implement limits on extension header parsing") that says:
+
+"The loops have no iteration counter, relying solely on the packet length
+to bound them. For a crafted packet with 8-byte extension headers
+filling a 64KB jumbogram, this means a worst case of up to ~8k
+iterations with a skb_header_pointer call each."
+
+This bug has been found by code inspection.
+
+Fixes: 3744b0964d52 ("ipv6: Implement limits on extension header parsing")
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+(cherry picked from commit 1901011103a18bdbc053aed43d82ab725e5fab9e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/netfilter/nf_conntrack_reasm.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/net/ipv6/netfilter/nf_conntrack_reasm.c b/net/ipv6/netfilter/nf_conntrack_reasm.c
+index f25ff2a12a824..b129cb4b385f4 100644
+--- a/net/ipv6/netfilter/nf_conntrack_reasm.c
++++ b/net/ipv6/netfilter/nf_conntrack_reasm.c
+@@ -405,6 +405,7 @@ find_prev_fhdr(struct sk_buff *skb, u8 *prevhdrp, int *prevhoff, int *fhoff)
+ 	int start = netoff + sizeof(struct ipv6hdr);
+ 	int len = skb->len - start;
+ 	u8 prevhdr = NEXTHDR_IPV6;
++	int exthdr_cnt = 0;
+ 
+ 	while (nexthdr != NEXTHDR_FRAGMENT) {
+ 		struct ipv6_opt_hdr hdr;
+@@ -417,6 +418,9 @@ find_prev_fhdr(struct sk_buff *skb, u8 *prevhdrp, int *prevhoff, int *fhoff)
+ 			pr_debug("next header is none\n");
+ 			return -1;
+ 		}
++		if (unlikely(exthdr_cnt++ >= IP6_MAX_EXT_HDRS_CNT))
++			return -1;
++
+ 		if (len < (int)sizeof(struct ipv6_opt_hdr)) {
+ 			pr_debug("too short\n");
+ 			return -1;
+-- 
+2.47.3
+

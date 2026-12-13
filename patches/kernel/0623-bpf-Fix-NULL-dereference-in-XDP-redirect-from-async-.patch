@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:07 +0000
+Subject: [PATCH] bpf: Fix NULL dereference in XDP redirect from async
+ callbacks
+
+bpf_redirect() and bpf_redirect_map() do not take the context, so the
+timer callback of an XDP program can call them. There is no
+current->bpf_net_context then:
+
+  KASAN: null-ptr-deref in range [0x0000000000000038-0x000000000000003f]
+  RIP: 0010:bpf_xdp_redirect+0x5b/0x170
+
+Return XDP_ABORTED, like the tc helpers return TC_ACT_SHOT. It is one
+more test and branch on a value that is loaded anyway.
+
+Fixes: 401cb7dae813 ("net: Reference bpf_redirect_info via task_struct on PREEMPT_RT.")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-17-alexei.starovoitov@gmail.com
+(cherry picked from commit f28ed533106bc01aedba6ba47c0e1a1098c92092)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/linux/filter.h | 5 +++--
+ net/core/filter.c      | 5 +++--
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/include/linux/filter.h b/include/linux/filter.h
+index a498d8cb0edbd..277760d658b82 100644
+--- a/include/linux/filter.h
++++ b/include/linux/filter.h
+@@ -1818,13 +1818,14 @@ static __always_inline long __bpf_xdp_redirect_map(struct bpf_map *map, u64 inde
+ 						   u64 flags, const u64 flag_mask,
+ 						   void *lookup_elem(struct bpf_map *map, u32 key))
+ {
+-	struct bpf_redirect_info *ri = bpf_net_ctx_get_ri();
+ 	const u64 action_mask = XDP_ABORTED | XDP_DROP | XDP_PASS | XDP_TX;
++	struct bpf_redirect_info *ri;
+ 
+ 	/* Lower bits of the flags are used as return code on lookup failure */
+-	if (unlikely(flags & ~(action_mask | flag_mask)))
++	if (unlikely(!bpf_net_ctx_get() || flags & ~(action_mask | flag_mask)))
+ 		return XDP_ABORTED;
+ 
++	ri = bpf_net_ctx_get_ri();
+ 	ri->tgt_value = lookup_elem(map, index);
+ 	if (unlikely(!ri->tgt_value) && !(flags & BPF_F_BROADCAST)) {
+ 		/* If the lookup fails we want to clear out the state in the
+diff --git a/net/core/filter.c b/net/core/filter.c
+index baf5743bd983a..d39720fdfb6d6 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -4691,11 +4691,12 @@ int xdp_do_generic_redirect(struct net_device *dev, struct sk_buff *skb,
+ 
+ BPF_CALL_2(bpf_xdp_redirect, u32, ifindex, u64, flags)
+ {
+-	struct bpf_redirect_info *ri = bpf_net_ctx_get_ri();
++	struct bpf_redirect_info *ri;
+ 
+-	if (unlikely(flags))
++	if (unlikely(!bpf_net_ctx_get() || flags))
+ 		return XDP_ABORTED;
+ 
++	ri = bpf_net_ctx_get_ri();
+ 	/* NB! Map type UNSPEC and map_id == INT_MAX (never generated
+ 	 * by map_idr) is used for ifindex based XDP redirect.
+ 	 */
+-- 
+2.47.3
+

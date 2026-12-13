@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:30 +0000
+Subject: [PATCH] bpf: Fail loads from a network header that was not set
+
+skb->network_header is 0 until something sets it. Loads at SKF_NET_OFF
+and bpf_skb_load_bytes_relative() start at skb->head then, and read
+headroom that nobody has written. qrtr and AF_XDP in copy mode make such
+skbs.
+
+Fail the load, like for the MAC header. A network header at skb->head
+counts as set when skb->data or the MAC header is there too. CAN and
+6LoWPAN make such skbs.
+
+Fixes: 2e07fa9cd3ba ("[SK_BUFF]: Use offsets for skb->{mac,network,transport}_header on 64bit architectures")
+Fixes: 0f5d82f187e1 ("net/filter: Permit reading NET in load_bytes_relative when MAC not set")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-40-alexei.starovoitov@gmail.com
+(cherry picked from commit 766907cdaeefb57faddc5d09a49bdd4ce20a6272)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/linux/filter.h | 9 +++++++++
+ kernel/bpf/core.c      | 2 ++
+ net/core/filter.c      | 5 ++++-
+ 3 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/filter.h b/include/linux/filter.h
+index 1932e43b4c379..a498d8cb0edbd 100644
+--- a/include/linux/filter.h
++++ b/include/linux/filter.h
+@@ -1000,6 +1000,15 @@ static inline void bpf_restore_data_end(
+ 	cb->data_end = saved_data_end;
+ }
+ 
++/*
++ * If nothing has set the header, it points to headroom that was not written.
++ * The packet starts at skb->head when skb->data or the MAC header is there.
++ */
++static inline bool bpf_skb_has_network_header(const struct sk_buff *skb)
++{
++	return skb->network_header || !skb->mac_header || !skb_headroom(skb);
++}
++
+ static inline u8 *bpf_skb_cb(const struct sk_buff *skb)
+ {
+ 	/* eBPF programs may read/write skb->cb[] area to transfer meta
+diff --git a/kernel/bpf/core.c b/kernel/bpf/core.c
+index 73c0e5e9b5200..c71a8f2867416 100644
+--- a/kernel/bpf/core.c
++++ b/kernel/bpf/core.c
+@@ -82,6 +82,8 @@ void *bpf_internal_load_pointer_neg_helper(const struct sk_buff *skb, int k, uns
+ 	u8 *ptr = NULL;
+ 
+ 	if (k >= SKF_NET_OFF) {
++		if (unlikely(!bpf_skb_has_network_header(skb)))
++			return NULL;
+ 		ptr = skb_network_header(skb) + k - SKF_NET_OFF;
+ 	} else if (k >= SKF_LL_OFF) {
+ 		if (unlikely(!skb_mac_header_was_set(skb)))
+diff --git a/net/core/filter.c b/net/core/filter.c
+index 2b4d33519e8ed..baf5743bd983a 100644
+--- a/net/core/filter.c
++++ b/net/core/filter.c
+@@ -233,7 +233,8 @@ static int bpf_skb_load_helper_convert_offset(const struct sk_buff *skb, int off
+ 		return offset;
+ 
+ 	if (offset >= SKF_NET_OFF)
+-		return offset - SKF_NET_OFF + skb_network_offset(skb);
++		return bpf_skb_has_network_header(skb) ?
++		       offset - SKF_NET_OFF + skb_network_offset(skb) : INT_MIN;
+ 
+ 	if (offset >= SKF_LL_OFF && skb_mac_header_was_set(skb))
+ 		return offset - SKF_LL_OFF + skb_mac_offset(skb);
+@@ -1844,6 +1845,8 @@ BPF_CALL_5(bpf_skb_load_bytes_relative, const struct sk_buff *, skb,
+ 		start = skb_mac_header(skb);
+ 		break;
+ 	case BPF_HDR_START_NET:
++		if (unlikely(!bpf_skb_has_network_header(skb)))
++			goto err_clear;
+ 		start = skb_network_header(skb);
+ 		break;
+ 	default:
+-- 
+2.47.3
+

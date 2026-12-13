@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Junyoung Jang <graypanda.inzag@gmail.com>
+Date: Fri, 20 Nov 2026 19:57:17 +0900
+Subject: [PATCH] netfilter: nfnetlink_queue: drain cleanup work on netns exit
+
+NETLINK_URELEASE unlinks an NFQUEUE instance and schedules its
+destruction through queue_rcu_work(). The RCU callback queues
+instance_destroy_work() on nfq_cleanup_wq. Queued entries retain
+entry->state.net, but nf_queue_entry_get_refs() pins only their
+sockets and network devices.
+
+A migratable device can return to init_net as the old namespace exits.
+cleanup_net() waits for the RCU callback but not the work it queued.
+It can free the namespace before instance_destroy_work() calls
+nfqnl_reinject(entry, NF_DROP), which dereferences the old state.net
+in nf_hook_entries_head().
+
+A reproducer on unmodified mainline with KASAN and lockdep enabled
+reported:
+
+  BUG: KASAN: slab-use-after-free in nfqnl_reinject
+  Workqueue: nfq_workqueue instance_destroy_work
+
+The free stack included cleanup_net(). The trigger used
+initial-namespace CAP_NET_ADMIN and a migratable virtio-net device;
+it required no kernel modification or fault injection.
+
+Drain NFQUEUE cleanup in the pernet exit batch. rcu_barrier() waits
+for pending RCU callbacks to enqueue their work; flush_workqueue()
+then completes that work before cleanup_net() frees the namespace.
+The batch hook avoids a barrier for each exiting namespace.
+
+Fixes: 936206e3f6ff ("netfilter: nfnetlink_queue: make hash table per queue")
+Co-developed-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Junyoung Jang <graypanda.inzag@gmail.com>
+Reviewed-by: Florian Westphal <fw@strlen.de>
+Signed-off-by: Pablo Neira Ayuso <pablo@netfilter.org>
+(cherry picked from commit 60c6d3f41fd2dc22e1782f2a1ba9cf1cd498cb1b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/netfilter/nfnetlink_queue.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/net/netfilter/nfnetlink_queue.c b/net/netfilter/nfnetlink_queue.c
+index aac0a1c375380..af0b42f255601 100644
+--- a/net/netfilter/nfnetlink_queue.c
++++ b/net/netfilter/nfnetlink_queue.c
+@@ -2140,9 +2140,17 @@ static void __net_exit nfnl_queue_net_exit(struct net *net)
+ 		WARN_ON_ONCE(!hlist_empty(&q->instance_table[i]));
+ }
+ 
++static void __net_exit nfnl_queue_net_exit_batch(struct list_head *net_exit_list)
++{
++	/* Wait for RCU callbacks to queue instance cleanup work. */
++	rcu_barrier();
++	flush_workqueue(nfq_cleanup_wq);
++}
++
+ static struct pernet_operations nfnl_queue_net_ops = {
+ 	.init		= nfnl_queue_net_init,
+ 	.exit		= nfnl_queue_net_exit,
++	.exit_batch	= nfnl_queue_net_exit_batch,
+ 	.id		= &nfnl_queue_net_id,
+ 	.size		= sizeof(struct nfnl_queue_net),
+ };
+-- 
+2.47.3
+
