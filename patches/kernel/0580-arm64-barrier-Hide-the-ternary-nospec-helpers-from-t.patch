@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fuad Tabba <fuad.tabba@linux.dev>
+Date: Wed, 9 Dec 2026 09:27:40 +0000
+Subject: [PATCH] arm64: barrier: Hide the ternary nospec helpers from the
+ compat vDSO
+
+Commit 41503c80bfc1 ("arm64/nospec: implement __ternary_nospec() and
+__ternary_nospec_eq()") added two inline asm helpers to asm/barrier.h
+that take operands with the "rZ" constraint.
+
+The compat vDSO includes that header and is built as AArch32 code, for
+which clang rejects the constraint:
+
+  arch/arm64/include/asm/barrier.h:118:16: error: invalid input constraint 'rZ' in asm
+
+Rather than drop the "Z", which lets GCC pass a zero operand as xzr,
+define the helpers only when building for AArch64.  The compat vDSO
+doesn't use them.
+
+Fixes: 41503c80bfc1c ("arm64/nospec: implement __ternary_nospec() and __ternary_nospec_eq()")
+Signed-off-by: Fuad Tabba <fuad.tabba@linux.dev>
+Signed-off-by: Linus Torvalds <torvalds@linux-foundation.org>
+(cherry picked from commit 6718b91131e0bfc85d0579a2857a9f3f8332cefb)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ arch/arm64/include/asm/barrier.h | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/arm64/include/asm/barrier.h b/arch/arm64/include/asm/barrier.h
+index a81bcdcf12bf1..1f7a4908dca5f 100644
+--- a/arch/arm64/include/asm/barrier.h
++++ b/arch/arm64/include/asm/barrier.h
+@@ -104,6 +104,8 @@ static inline unsigned long array_index_mask_nospec(unsigned long idx,
+ 	return mask;
+ }
+ 
++/* The compat vDSO includes this header, and clang rejects "rZ" for AArch32 */
++#ifdef __aarch64__
+ /* See ternary_nospec() */
+ #define __ternary_nospec __ternary_nospec
+ static __always_inline unsigned long __ternary_nospec(unsigned long cond,
+@@ -139,6 +141,7 @@ static __always_inline unsigned long __ternary_nospec_eq(unsigned long x,
+ 	csdb();
+ 	return res;
+ }
++#endif /* __aarch64__ */
+ 
+ /*
+  * Ensure that reads of the counter are treated the same as memory reads
+-- 
+2.47.3
+

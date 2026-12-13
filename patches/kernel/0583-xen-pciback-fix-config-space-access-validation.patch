@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juergen Gross <jgross@suse.com>
+Date: Fri, 4 Dec 2026 15:34:43 +0100
+Subject: [PATCH] xen/pciback: fix config space access validation
+
+The validation of config space accesses regarding especially the offset
+of the access is broken, as the offset should be within the config
+space page, but it is checked to only be properly aligned.
+
+This is XSA-545.
+
+Fixes: 30edc14bf39a ("xen/pciback: xen pci backend driver.")
+Reported-by: Yehyeong Lee <yhlee@isslab.korea.ac.kr>
+Signed-off-by: Juergen Gross <jgross@suse.com>
+Reviewed-by: Jan Beulich <jbeulich@suse.com>
+(cherry picked from commit dfcc1c2997bae07570f819a21d1a6cf4c904e955)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/xen/xen-pciback/conf_space.c | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/xen/xen-pciback/conf_space.c b/drivers/xen/xen-pciback/conf_space.c
+index a2ae8de6f9e23..825f7169c15f3 100644
+--- a/drivers/xen/xen-pciback/conf_space.c
++++ b/drivers/xen/xen-pciback/conf_space.c
+@@ -104,12 +104,13 @@ static inline u32 get_mask(int size)
+ 		return 0xffffffff;
+ }
+ 
+-static inline int valid_request(int offset, int size)
++static inline bool valid_request(const struct pci_dev *dev, unsigned int offset,
++				 unsigned int size)
+ {
+-	/* Validate request (no un-aligned requests) */
+-	if ((size == 1 || size == 2 || size == 4) && (offset % size) == 0)
+-		return 1;
+-	return 0;
++	/* Validate request (no un-aligned requests, no out-of-bounds) */
++	return (size == 1 || size == 2 || size == 4) &&
++	       (offset % size) == 0 &&
++	       offset < dev->cfg_size;
+ }
+ 
+ static inline u32 merge_value(u32 val, u32 new_val, u32 new_val_mask,
+@@ -158,7 +159,7 @@ int xen_pcibk_config_read(struct pci_dev *dev, int offset, int size,
+ 
+ 	dev_dbg(&dev->dev, "read %d bytes at 0x%x\n", size, offset);
+ 
+-	if (!valid_request(offset, size)) {
++	if (!valid_request(dev, offset, size)) {
+ 		err = XEN_PCI_ERR_invalid_offset;
+ 		goto out;
+ 	}
+@@ -213,7 +214,7 @@ int xen_pcibk_config_write(struct pci_dev *dev, int offset, int size, u32 value)
+ 	dev_dbg(&dev->dev, "write request %d bytes at 0x%x = %x\n",
+ 		size, offset, value);
+ 
+-	if (!valid_request(offset, size))
++	if (!valid_request(dev, offset, size))
+ 		return XEN_PCI_ERR_invalid_offset;
+ 
+ 	list_for_each_entry(cfg_entry, &dev_data->config_fields, list) {
+-- 
+2.47.3
+

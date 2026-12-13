@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jiwoo Kim <arpe1618@gmail.com>
+Date: Fri, 4 Dec 2026 16:08:22 +0100
+Subject: [PATCH] xen-netback: serialise multicast filter list updates across
+ queues
+
+The frontend adds and removes multicast filter addresses with
+XEN_NETIF_EXTRA_TYPE_MCAST_ADD/DEL extra info segments, which it can
+send on any of its transmit queues. xenvif_tx_build_gops() handles them
+by calling xenvif_mcast_add() and xenvif_mcast_del(). These update the
+per-vif fe_mcast_addr list and fe_mcast_count without a lock, based on
+the assumption that they "are only ever invoked from NAPI poll".
+
+With a multi-queue frontend, each queue has its own NAPI instance, and
+the polls of different queues can run at the same time on different
+CPUs. Two queues can then update the shared list concurrently: two
+deletions of the same address can both unlink the entry and queue it
+for kfree_rcu(), concurrent additions and deletions can corrupt the
+list, and several concurrent additions can all pass the
+XEN_NETBK_MCAST_MAX check.
+
+Serialise the updates with a per-vif spinlock. xenvif_mcast_match()
+still walks the list under RCU. Both update functions only run from
+NAPI poll, so a plain spin_lock() is sufficient.
+
+This is XSA-546.
+
+Fixes: 210c34dcd8d9 ("xen-netback: add support for multicast control")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jiwoo Kim <arpe1618@gmail.com>
+Reviewed-by: Juergen Gross <jgross@suse.com>
+(cherry picked from commit eefd1a52182c4b44dfff3eaaf2b987bbf25ca23d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/xen-netback/common.h    |  1 +
+ drivers/net/xen-netback/interface.c |  1 +
+ drivers/net/xen-netback/netback.c   | 15 +++++++++++----
+ 3 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/xen-netback/common.h b/drivers/net/xen-netback/common.h
+index 17421da139f2b..e33b938dc3ef0 100644
+--- a/drivers/net/xen-netback/common.h
++++ b/drivers/net/xen-netback/common.h
+@@ -284,6 +284,7 @@ struct xenvif {
+ 	u8               fe_dev_addr[6];
+ 	struct list_head fe_mcast_addr;
+ 	unsigned int     fe_mcast_count;
++	spinlock_t       fe_mcast_lock; /* serialises list updates */
+ 
+ 	/* Frontend feature information. */
+ 	int gso_mask;
+diff --git a/drivers/net/xen-netback/interface.c b/drivers/net/xen-netback/interface.c
+index b233834ec6cc7..ea584cc581c67 100644
+--- a/drivers/net/xen-netback/interface.c
++++ b/drivers/net/xen-netback/interface.c
+@@ -523,6 +523,7 @@ struct xenvif *xenvif_alloc(struct device *parent, domid_t domid,
+ 
+ 	spin_lock_init(&vif->lock);
+ 	INIT_LIST_HEAD(&vif->fe_mcast_addr);
++	spin_lock_init(&vif->fe_mcast_lock);
+ 
+ 	dev->netdev_ops	= &xenvif_netdev_ops;
+ 	dev->hw_features = NETIF_F_SG |
+diff --git a/drivers/net/xen-netback/netback.c b/drivers/net/xen-netback/netback.c
+index dc229756bdc28..380245f3ef79e 100644
+--- a/drivers/net/xen-netback/netback.c
++++ b/drivers/net/xen-netback/netback.c
+@@ -839,15 +839,20 @@ static bool tx_credit_exceeded(struct xenvif_queue *queue, unsigned size)
+ 	return false;
+ }
+ 
+-/* No locking is required in xenvif_mcast_add/del() as they are
+- * only ever invoked from NAPI poll. An RCU list is used because
+- * xenvif_mcast_match() is called asynchronously, during start_xmit.
++/* xenvif_mcast_add/del() are invoked from NAPI poll of the queue the
++ * request arrived on. With multiple queues, the polls of different queues
++ * can run concurrently on different CPUs, so updates to the per-vif list
++ * and its count are serialised by fe_mcast_lock. An RCU list is used
++ * because xenvif_mcast_match() is called asynchronously, during
++ * start_xmit.
+  */
+ 
+ static int xenvif_mcast_add(struct xenvif *vif, const u8 *addr)
+ {
+ 	struct xenvif_mcast_addr *mcast;
+ 
++	guard(spinlock)(&vif->fe_mcast_lock);
++
+ 	if (vif->fe_mcast_count == XEN_NETBK_MCAST_MAX) {
+ 		if (net_ratelimit())
+ 			netdev_err(vif->dev,
+@@ -870,7 +875,9 @@ static void xenvif_mcast_del(struct xenvif *vif, const u8 *addr)
+ {
+ 	struct xenvif_mcast_addr *mcast;
+ 
+-	list_for_each_entry_rcu(mcast, &vif->fe_mcast_addr, entry) {
++	guard(spinlock)(&vif->fe_mcast_lock);
++
++	list_for_each_entry(mcast, &vif->fe_mcast_addr, entry) {
+ 		if (ether_addr_equal(addr, mcast->addr)) {
+ 			--vif->fe_mcast_count;
+ 			list_del_rcu(&mcast->entry);
+-- 
+2.47.3
+
