@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tao Zou <zoutao@linux.alibaba.com>
+Date: Sat, 28 Nov 2026 21:29:34 +0800
+Subject: [PATCH] scsi: target: tcmu: Fix inode use-after-free in global data
+ block pool
+
+tcmu_open() stores the character device inode in udev->inode, but
+tcmu_release() does not clear it.  If tcmu-runner exits while the LIO
+configuration remains, delayed global data-block reclaim can later
+dereference the stale inode in unmap_mapping_range() after the VFS has
+freed it.
+
+The open file and its VMAs already keep the inode alive while mappings
+exist, so no additional inode reference is needed.  Protect the pointer
+with cmdr_lock, clear it in tcmu_release(), and skip only the mapping
+invalidation after the final close.  Block reclamation still runs.
+
+Fixes: b6df4b79a551 ("tcmu: Add global data block pool support")
+Signed-off-by: Tao Zou <zoutao@linux.alibaba.com>
+Reviewed-by: Bodo Stroesser <bostroesser@gmail.com>
+Link: https://patch.msgid.link/20261128132934.11219-2-zoutao@linux.alibaba.com
+Signed-off-by: Martin K. Petersen (Oracle) <mkp@kernel.org>
+(cherry picked from commit bcb67621a580ad3850ed47d953bdd93576e67c11)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/target/target_core_user.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/target/target_core_user.c b/drivers/target/target_core_user.c
+index 8b47a3140afec..e06444efd81d8 100644
+--- a/drivers/target/target_core_user.c
++++ b/drivers/target/target_core_user.c
+@@ -1950,7 +1950,9 @@ static int tcmu_open(struct uio_info *info, struct inode *inode)
+ 	if (test_and_set_bit(TCMU_DEV_BIT_OPEN, &udev->flags))
+ 		return -EBUSY;
+ 
++	mutex_lock(&udev->cmdr_lock);
+ 	udev->inode = inode;
++	mutex_unlock(&udev->cmdr_lock);
+ 
+ 	pr_debug("open\n");
+ 
+@@ -1991,6 +1993,7 @@ static int tcmu_release(struct uio_info *info, struct inode *inode)
+ 	if (freed && list_empty(&udev->tmr_queue))
+ 		run_qfull_queue(udev, false);
+ 
++	udev->inode = NULL;
+ 	mutex_unlock(&udev->cmdr_lock);
+ 
+ 	clear_bit(TCMU_DEV_BIT_OPEN, &udev->flags);
+@@ -3249,7 +3252,9 @@ static void find_free_blocks(void)
+ 
+ 		/* Here will truncate the data area from off */
+ 		off = udev->data_off + (loff_t)start * udev->data_blk_size;
+-		unmap_mapping_range(udev->inode->i_mapping, off, 0, 1);
++		/* All VMAs are closed before the last fput calls tcmu_release(). */
++		if (udev->inode)
++			unmap_mapping_range(udev->inode->i_mapping, off, 0, 1);
+ 
+ 		mutex_unlock(&udev->cmdr_lock);
+ 
+-- 
+2.47.3
+

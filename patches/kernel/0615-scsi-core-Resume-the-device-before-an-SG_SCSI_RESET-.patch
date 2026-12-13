@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladimir Zapolskiy <vladimir.zapolskiy@linaro.org>
+Date: Wed, 2 Dec 2026 16:07:13 +0200
+Subject: [PATCH] scsi: core: Resume the device before an SG_SCSI_RESET reset
+
+scsi_ioctl_reset() resumes the host but not the device. A runtime suspended
+device then breaks the reset:
+
+ - the LLD may be unable to deliver the TMF; UFS sends the LU reset over a
+   hibernated link to a sleeping device, and it times out;
+
+ - I/O arriving meanwhile resumes the device, but the resume commands carry
+   SCMD_FAIL_IF_RECOVERING and fail at once.
+
+Resume the device, and through device links its suppliers, before
+tmf_in_progress is set. A failed resume does not prevent the reset.
+
+Fixes: bc4f24014de5 ("[SCSI] implement runtime Power Management")
+Signed-off-by: Vladimir Zapolskiy <vladimir.zapolskiy@linaro.org>
+Reviewed-by: Bart Van Assche <bvanassche@acm.org>
+Link: https://patch.msgid.link/20261202140713.1614683-3-vladimir.zapolskiy@linaro.org
+Signed-off-by: Martin K. Petersen (Oracle) <mkp@kernel.org>
+(cherry picked from commit 95bc0007c28c315f7dcbed6ece98617e31f7035f)
+[TL: keep 7.0 shost->host_lock pointer in scsi_ioctl_reset()]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/scsi/scsi_error.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/scsi/scsi_error.c b/drivers/scsi/scsi_error.c
+index b729407348f76..8804483616c64 100644
+--- a/drivers/scsi/scsi_error.c
++++ b/drivers/scsi/scsi_error.c
+@@ -2520,7 +2520,7 @@ scsi_ioctl_reset(struct scsi_device *dev, int __user *arg)
+ 	struct Scsi_Host *shost = dev->host;
+ 	struct request *rq;
+ 	unsigned long flags;
+-	int error = 0, val;
++	int error = 0, val, dev_pm_err;
+ 	enum scsi_disposition rtn;
+ 
+ 	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_RAWIO))
+@@ -2551,6 +2551,8 @@ scsi_ioctl_reset(struct scsi_device *dev, int __user *arg)
+ 
+ 	scmd->sc_data_direction		= DMA_BIDIRECTIONAL;
+ 
++	dev_pm_err = scsi_autopm_get_device(dev);
++
+ 	spin_lock_irqsave(shost->host_lock, flags);
+ 	shost->tmf_in_progress = 1;
+ 	spin_unlock_irqrestore(shost->host_lock, flags);
+@@ -2601,6 +2603,8 @@ scsi_ioctl_reset(struct scsi_device *dev, int __user *arg)
+ 	wake_up(&shost->host_wait);
+ 	scsi_run_host_queues(shost);
+ 
++	if (!dev_pm_err)
++		scsi_autopm_put_device(dev);
+ 	kfree(rq);
+ 
+ out_put_autopm_host:
+-- 
+2.47.3
+
