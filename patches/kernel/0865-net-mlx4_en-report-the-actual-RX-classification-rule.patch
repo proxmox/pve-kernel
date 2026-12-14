@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Artemii Mashanov <ralerrdirsardx@gmail.com>
+Date: Sat, 21 Nov 2026 03:14:14 +0300
+Subject: [PATCH] net: mlx4_en: report the actual RX classification rule count
+
+[ Upstream commit fcf40733391f2c27a55c6d6357af43dec509f8f5 ]
+
+mlx4_en_get_rxnfc() treats the input rule_cnt as the number of
+rules it needs to find for ETHTOOL_GRXCLSRLALL.
+
+With room for four locations and only one rule installed, the
+ioctl succeeds with rule_cnt still set to four and three extra
+zero entries. When the buffer has too few slots, the ioctl
+succeeds with an incomplete list.
+
+Bound the scan by the rule table size, skip empty slots and
+propagate unexpected lookup errors. Return -EMSGSIZE when the next
+rule cannot fit and set rule_cnt to the number of copied locations
+on success.
+
+The source-extracted ASan/UBSan regression tests passed.
+
+Fixes: 820672812f82 ("net/mlx4_en: Manage flow steering rules with ethtool")
+Signed-off-by: Artemii Mashanov <ralerrdirsardx@gmail.com>
+Reviewed-by: Tariq Toukan <tariqt@nvidia.com>
+Link: https://patch.msgid.link/20261121001414.724236-1-ralerrdirsardx@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 2601766bd312911d90822da0afd40a247db85c6e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/mellanox/mlx4/en_ethtool.c | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c b/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c
+index 4ba19470df1e2..463c1a4693ea0 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c
+@@ -1739,8 +1739,9 @@ static int mlx4_en_get_rxnfc(struct net_device *dev, struct ethtool_rxnfc *cmd,
+ {
+ 	struct mlx4_en_priv *priv = netdev_priv(dev);
+ 	struct mlx4_en_dev *mdev = priv->mdev;
++	u32 count = 0;
+ 	int err = 0;
+-	int i = 0, priority = 0;
++	int i;
+ 
+ 	if ((cmd->cmd == ETHTOOL_GRXCLSRLCNT ||
+ 	     cmd->cmd == ETHTOOL_GRXCLSRULE ||
+@@ -1758,12 +1759,17 @@ static int mlx4_en_get_rxnfc(struct net_device *dev, struct ethtool_rxnfc *cmd,
+ 		break;
+ 	case ETHTOOL_GRXCLSRLALL:
+ 		cmd->data = MAX_NUM_OF_FS_RULES;
+-		while ((!err || err == -ENOENT) && priority < cmd->rule_cnt) {
++		for (i = 0; i < MAX_NUM_OF_FS_RULES; i++) {
+ 			err = mlx4_en_get_flow(dev, cmd, i);
+-			if (!err)
+-				rule_locs[priority++] = i;
+-			i++;
++			if (err == -ENOENT)
++				continue;
++			if (err)
++				return err;
++			if (count == cmd->rule_cnt)
++				return -EMSGSIZE;
++			rule_locs[count++] = i;
+ 		}
++		cmd->rule_cnt = count;
+ 		err = 0;
+ 		break;
+ 	default:
+-- 
+2.47.3
+

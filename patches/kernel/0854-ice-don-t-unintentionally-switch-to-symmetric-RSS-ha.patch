@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakub Kicinski <kuba@kernel.org>
+Date: Mon, 23 Nov 2026 12:55:59 -0800
+Subject: [PATCH] ice: don't unintentionally switch to symmetric RSS hash
+
+[ Upstream commit c559bc39238aa13b0722faf22518da862918cc2d ]
+
+RXH_XFRM_NO_CHANGE is 0xff, ice looks at this field to check if
+RXH_XFRM_SYM_XOR bit is set, without first checking for the
+special NO_CHANGE value.
+
+This causes any ethtool -X invocation without explicitly
+specifying input_xfrm to enable symmetric-hashing.
+NIPA HW tests catch this, and we have been carrying
+this fix in NIPA test branches for months.
+
+Fixes: 0dd415d15505 ("net: ethtool: add a NO_CHANGE uAPI for new RXFH's input_xfrm")
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+Acked-by: Maciej Fijalkowski <maciej.fijalkowski@intel.com>
+Link: https://patch.msgid.link/20261123205600.1794292-2-kuba@kernel.org
+Acked-by: Tony Nguyen <anthony.l.nguyen@intel.com>
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 9f60f9a3fa6cb010aec000704927dde1956e985e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/ice/ice_ethtool.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/ethernet/intel/ice/ice_ethtool.c b/drivers/net/ethernet/intel/ice/ice_ethtool.c
+index 9d0d655c4ec49..e7ffad47ee22d 100644
+--- a/drivers/net/ethernet/intel/ice/ice_ethtool.c
++++ b/drivers/net/ethernet/intel/ice/ice_ethtool.c
+@@ -3684,10 +3684,10 @@ ice_set_rxfh(struct net_device *netdev, struct ethtool_rxfh_param *rxfh,
+ 	     struct netlink_ext_ack *extack)
+ {
+ 	struct ice_netdev_priv *np = netdev_priv(netdev);
+-	u8 hfunc = ICE_AQ_VSI_Q_OPT_RSS_HASH_TPLZ;
+ 	struct ice_vsi *vsi = np->vsi;
+ 	struct ice_pf *pf = vsi->back;
+ 	struct device *dev;
++	u8 hfunc;
+ 	int err;
+ 
+ 	dev = ice_pf_to_dev(pf);
+@@ -3706,9 +3706,12 @@ ice_set_rxfh(struct net_device *netdev, struct ethtool_rxfh_param *rxfh,
+ 		return -EOPNOTSUPP;
+ 	}
+ 
+-	/* Update the VSI's hash function */
+-	if (rxfh->input_xfrm & RXH_XFRM_SYM_XOR)
++	if (rxfh->input_xfrm == RXH_XFRM_NO_CHANGE)
++		hfunc = vsi->rss_hfunc;
++	else if (rxfh->input_xfrm & RXH_XFRM_SYM_XOR)
+ 		hfunc = ICE_AQ_VSI_Q_OPT_RSS_HASH_SYM_TPLZ;
++	else /* input_xfrm == 0; core rejects any other value */
++		hfunc = ICE_AQ_VSI_Q_OPT_RSS_HASH_TPLZ;
+ 
+ 	err = ice_set_rss_hfunc(vsi, hfunc);
+ 	if (err)
+-- 
+2.47.3
+

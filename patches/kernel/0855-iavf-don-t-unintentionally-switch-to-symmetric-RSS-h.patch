@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jakub Kicinski <kuba@kernel.org>
+Date: Mon, 23 Nov 2026 12:56:00 -0800
+Subject: [PATCH] iavf: don't unintentionally switch to symmetric RSS hash
+
+[ Upstream commit 16ba42d2265d2f26ad0402009cd1a63969278fee ]
+
+RXH_XFRM_NO_CHANGE is 0xff, iavf looks at this field to check if
+RXH_XFRM_SYM_XOR bit is set, without first checking for the
+special NO_CHANGE value.
+
+This causes any ethtool -X invocation without explicitly
+specifying input_xfrm to try to enable symmetric-hashing.
+On VFs without input_xfrm support, NO_CHANGE would have
+returned -EOPNOTSUPP.
+
+NIPA HW tests would catch this but there's no runner testing iavf.
+iavf was pointed out by an LLM, fix was compile-tested only.
+
+Fixes: 0dd415d15505 ("net: ethtool: add a NO_CHANGE uAPI for new RXFH's input_xfrm")
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+Acked-by: Maciej Fijalkowski <maciej.fijalkowski@intel.com>
+Link: https://patch.msgid.link/20261123205600.1794292-3-kuba@kernel.org
+Acked-by: Tony Nguyen <anthony.l.nguyen@intel.com>
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 92e77ca413c2dd817add1527ab3ee8d628269ab6)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/iavf/iavf_ethtool.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/intel/iavf/iavf_ethtool.c b/drivers/net/ethernet/intel/iavf/iavf_ethtool.c
+index 1cd1f3f2930a0..bcc4767115bb2 100644
+--- a/drivers/net/ethernet/intel/iavf/iavf_ethtool.c
++++ b/drivers/net/ethernet/intel/iavf/iavf_ethtool.c
+@@ -1821,7 +1821,8 @@ static int iavf_set_rxfh(struct net_device *netdev,
+ 	    rxfh->hfunc != ETH_RSS_HASH_TOP)
+ 		return -EOPNOTSUPP;
+ 
+-	if ((rxfh->input_xfrm & RXH_XFRM_SYM_XOR) &&
++	if (rxfh->input_xfrm != RXH_XFRM_NO_CHANGE &&
++	    (rxfh->input_xfrm & RXH_XFRM_SYM_XOR) &&
+ 	    adapter->hfunc != VIRTCHNL_RSS_ALG_TOEPLITZ_SYMMETRIC) {
+ 		if (!ADV_RSS_SUPPORT(adapter))
+ 			return -EOPNOTSUPP;
+-- 
+2.47.3
+
