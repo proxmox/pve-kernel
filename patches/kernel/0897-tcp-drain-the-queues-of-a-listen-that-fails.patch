@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Mon, 23 Nov 2026 14:24:49 +0100
+Subject: [PATCH] tcp: drain the queues of a listen() that fails
+
+If listen() fails on a TCP socket that has listened before, the sockets
+of connections from the earlier listen() can leak, together with their
+network namespace.
+
+inet_csk_listen_start() sets TCP_LISTEN before it calls get_port() and
+hash(), and its error path sets TCP_CLOSE again, then purges the Fast
+Open RST queue since commit 342e62fd34c2 ("tcp: purge Fast Open RST
+queue when listen() fails"), but not the accept queue. Pending request
+socks outlive an earlier listen() and still point to the socket, so in
+TCP_LISTEN, inet_csk_reqsk_queue_add() adds them to the accept queue,
+with their new child. These entries, and the sockets that they hold,
+are never freed, since close() drains this queue only in TCP_LISTEN and
+the next listen() stores NULL in rskq_accept_head.
+
+The fix used here is to call inet_csk_listen_stop() after the error path
+sets TCP_CLOSE, which also purges the RST queue, except for an MPTCP
+subflow, which needs mptcp_subflow_queue_clean() first: only its RST
+queue is purged here, and mptcp_listen() has to drain its accept queue,
+which is done in the next patch, "mptcp: drain the queues of a listen()
+that fails".
+
+This issue has been found with the help of an LLM, and reproduced in a
+VM, with the reproducer shared with the original version of this patch,
+run as an unprivileged user: listen() failing with EADDRINUSE in a loop,
+while the connections of an earlier listen() complete. Without this
+patch, sockets were leaked, and network namespaces too when each round
+was in its own one, without any message from the kernel:
+
+  result: request socks: 10000 made, 2535 left. Sockets: 33373 made, 5070 left
+  [...]
+  result: namespaces: 1000 made, 694 taken down, 306 left
+
+Fixes: 079096f103fa ("tcp/dccp: install syn_recv requests into ehash table")
+Cc: stable@vger.kernel.org
+Signed-off-by: Chris Mason <mason@kernel.org>
+[ Shorter comments. Commit message: how the issue was found, and its
+  symptoms. On top of commit 342e62fd34c2, with a Fixes tag for the
+  accept queue. ]
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261123-net-mptcp-misc-fixes-7-4-rc5-v1-1-278042217e8d@kernel.org
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 90fecf4749729166fc823ffe101d27e595cb5fde)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/inet_connection_sock.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/net/ipv4/inet_connection_sock.c b/net/ipv4/inet_connection_sock.c
+index 68ec0d20164b7..2c4c17567f4a5 100644
+--- a/net/ipv4/inet_connection_sock.c
++++ b/net/ipv4/inet_connection_sock.c
+@@ -1391,8 +1391,8 @@ int inet_csk_listen_start(struct sock *sk)
+ 
+ 	/* There is race window here: we announce ourselves listening,
+ 	 * but this transition is still not validated by get_port().
+-	 * It is OK, because this socket enters to hash table only
+-	 * after validation is complete.
++	 * This socket enters to hash table only after validation is
++	 * complete, but reqs of an earlier listen() may queue children.
+ 	 */
+ 	bound = !!icsk->icsk_bind_hash;
+ 	inet_sk_state_store(sk, TCP_LISTEN);
+@@ -1416,9 +1416,13 @@ int inet_csk_listen_start(struct sock *sk)
+ 
+ 	/* A Fast Open child accepted before a previous shutdown() of this
+ 	 * listener might have queued its request in rskq_rst_head while
+-	 * we were transiently in TCP_LISTEN state.
++	 * we were transiently in TCP_LISTEN state. The accept queue of an
++	 * MPTCP subflow is drained by mptcp_listen().
+ 	 */
+-	reqsk_fastopen_purge_rst(&icsk->icsk_accept_queue);
++	if (sk_is_mptcp(sk))
++		reqsk_fastopen_purge_rst(&icsk->icsk_accept_queue);
++	else
++		inet_csk_listen_stop(sk);
+ 	return err;
+ }
+ 
+-- 
+2.47.3
+
