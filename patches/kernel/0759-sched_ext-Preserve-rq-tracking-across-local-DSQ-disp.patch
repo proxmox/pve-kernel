@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrea Righi <arighi@nvidia.com>
+Date: Tue, 8 Dec 2026 12:13:08 +0000
+Subject: [PATCH] sched_ext: Preserve rq tracking across local DSQ dispatch
+
+[ Upstream commit 18d62044cda7a2b40f59d910659c0b0d6accad37 ]
+
+dispatch_to_local_dsq() can run from scx_bpf_dsq_move_to_local() while
+ops.dispatch() has recorded the current rq. Moving a task to a local DSQ
+may switch to the source or destination rq before synchronously invoking
+ops.dequeue() through the following path:
+
+  SCX_CALL_OP(dispatch, rq)
+    ops.dispatch()
+      scx_bpf_dsq_move_to_local()
+        scx_flush_dispatch_buf()
+          finish_dispatch()
+            dispatch_to_local_dsq()
+              scx_dispatch_enqueue()
+                local_dsq_post_enq()
+                  call_task_dequeue()
+                    SCX_CALL_OP_TASK(dequeue, locked_rq, ...)
+
+The nested callback saves the recorded rq and restores it on return. If
+the rq tracking does not follow the lock switch, update_locked_rq() can
+trigger the following lockdep assertion while restoring an rq which is
+no longer held:
+
+  WARNING: kernel/sched/sched.h:1641 at call_task_dequeue+0x160/0x170
+  Call Trace:
+    scx_dispatch_enqueue+0x2b0/0x460
+    dispatch_to_local_dsq+0x138/0x230
+    scx_flush_dispatch_buf+0x1af/0x220
+    scx_bpf_dsq_move_to_local___v2+0xe2/0x1c0
+    bpf__sched_ext_ops_dispatch+0x4b/0xa7
+    do_pick_task_scx+0x3b6/0x910
+    __pick_next_task+0x105/0x1f0
+    __schedule+0x3e7/0x1980
+
+Introduce switch_rq_lock() to update the tracking state together with
+each rq lock handoff. Use it in dispatch_to_local_dsq(),
+move_remote_task_to_local_dsq() and the in-balance paths of
+scx_dsq_move(), ensuring that scx_locked_rq() consistently refers to the
+rq whose lock is actually held throughout the lock dance.
+
+Fixes: 7fb39e4eb4c3 ("sched_ext: Save and restore scx_locked_rq across SCX_CALL_OP")
+Cc: stable@vger.kernel.org # 7.1+
+Signed-off-by: Andrea Righi <arighi@nvidia.com>
+Signed-off-by: Tejun Heo <tj@kernel.org>
+[ jpiecuch: Adapted path to kernel/sched/ext.c and placed switch_rq_lock()
+  after update_locked_rq(). Needed on 6.18.y alongside commit 7fb39e4eb4c3
+  ("sched_ext: Save and restore scx_locked_rq across SCX_CALL_OP") so
+  restoring the saved rq on exit from nested ops.core_sched_before() does
+  not trigger lockdep_assert_rq_held() after a remote SCX_DSQ_LOCAL_ON
+  lock switch. ]
+
+Signed-off-by: Kuba Piecuch <jpiecuch@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit fb58c63ff1488ee9b387c1e3520dd246de19be46)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/sched/ext.c | 36 ++++++++++++++++++++----------------
+ 1 file changed, 20 insertions(+), 16 deletions(-)
+
+diff --git a/kernel/sched/ext.c b/kernel/sched/ext.c
+index 968ac10f3e72e..461373a226f66 100644
+--- a/kernel/sched/ext.c
++++ b/kernel/sched/ext.c
+@@ -308,6 +308,18 @@ static inline void update_locked_rq(struct rq *rq)
+ 	__this_cpu_write(scx_locked_rq_state, rq);
+ }
+ 
++static void switch_rq_lock(struct rq *from, struct rq *to)
++{
++	bool tracked = scx_locked_rq() == from;
++
++	if (tracked)
++		update_locked_rq(NULL);
++	raw_spin_rq_unlock(from);
++	raw_spin_rq_lock(to);
++	if (tracked)
++		update_locked_rq(to);
++}
++
+ /*
+  * SCX ops can nest (e.g. ops.core_sched_before() via sched_core_enqueue()
+  * during ops.dispatch()) - the inner call must not clobber the outer's
+@@ -1726,8 +1738,7 @@ static void move_remote_task_to_local_dsq(struct task_struct *p, u64 enq_flags,
+ 	set_task_cpu(p, cpu_of(dst_rq));
+ 	p->scx.sticky_cpu = cpu_of(dst_rq);
+ 
+-	raw_spin_rq_unlock(src_rq);
+-	raw_spin_rq_lock(dst_rq);
++	switch_rq_lock(src_rq, dst_rq);
+ 
+ 	/*
+ 	 * We want to pass scx-specific enq_flags but activate_task() will
+@@ -2056,9 +2067,8 @@ static void dispatch_to_local_dsq(struct scx_sched *sch, struct rq *rq,
+ 
+ 	/* switch to @src_rq lock */
+ 	if (locked_rq != src_rq) {
+-		raw_spin_rq_unlock(locked_rq);
++		switch_rq_lock(locked_rq, src_rq);
+ 		locked_rq = src_rq;
+-		raw_spin_rq_lock(src_rq);
+ 	}
+ 
+ 	/* task_rq couldn't have changed if we're still the holding cpu */
+@@ -2086,10 +2096,8 @@ static void dispatch_to_local_dsq(struct scx_sched *sch, struct rq *rq,
+ 	}
+ 
+ 	/* switch back to @rq lock */
+-	if (locked_rq != rq) {
+-		raw_spin_rq_unlock(locked_rq);
+-		raw_spin_rq_lock(rq);
+-	}
++	if (locked_rq != rq)
++		switch_rq_lock(locked_rq, rq);
+ }
+ 
+ /**
+@@ -6333,10 +6341,8 @@ static bool scx_dsq_move(struct bpf_iter_scx_dsq_kern *kit,
+ 	in_balance = this_rq->scx.flags & SCX_RQ_IN_BALANCE;
+ 
+ 	if (in_balance) {
+-		if (this_rq != src_rq) {
+-			raw_spin_rq_unlock(this_rq);
+-			raw_spin_rq_lock(src_rq);
+-		}
++		if (this_rq != src_rq)
++			switch_rq_lock(this_rq, src_rq);
+ 	} else {
+ 		raw_spin_rq_lock(src_rq);
+ 	}
+@@ -6374,10 +6380,8 @@ static bool scx_dsq_move(struct bpf_iter_scx_dsq_kern *kit,
+ 	dispatched = true;
+ out:
+ 	if (in_balance) {
+-		if (this_rq != locked_rq) {
+-			raw_spin_rq_unlock(locked_rq);
+-			raw_spin_rq_lock(this_rq);
+-		}
++		if (this_rq != locked_rq)
++			switch_rq_lock(locked_rq, this_rq);
+ 	} else {
+ 		raw_spin_rq_unlock_irqrestore(locked_rq, flags);
+ 	}
+-- 
+2.47.3
+

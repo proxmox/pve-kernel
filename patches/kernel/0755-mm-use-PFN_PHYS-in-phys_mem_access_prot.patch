@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Iv=C3=A1n=20Ezequiel=20Rodriguez?= <ivanrwcm25@gmail.com>
+Date: Tue, 8 Dec 2026 12:33:06 -0500
+Subject: [PATCH] mm: use PFN_PHYS() in phys_mem_access_prot()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+[ Upstream commit fe7e4ee305cf62f86e2545b7f657949399af8aeb ]
+
+phys_mem_access_prot() stores "pfn << PAGE_SHIFT" in a phys_addr_t.  The
+shift is evaluated as unsigned long, so on a 32-bit kernel with
+CONFIG_PHYS_ADDR_T_64BIT an address above 4 GiB is truncated before
+uncached_access() compares it with __pa(high_memory).
+
+mmap_mem_prepare() already shifts in phys_addr_t, so the mapping is
+accepted and then left cacheable.  PFN_PHYS() casts before the shift.
+
+On a MIPS32 XPA Malta guest, mmap of /dev/mem at 0xf00000000 without
+O_DSYNC used the boot CCA.  The same mapping with O_DSYNC was uncached.
+With PFN_PHYS() both are uncached.
+
+Link: https://patch.msgid.link/20261113193812.1239880-1-ivanrwcm25@gmail.com
+Fixes: 7e6735c3578e ("/dev/mem: use phys_addr_t for physical addresses")
+Signed-off-by: Iván Ezequiel Rodriguez <ivanrwcm25@gmail.com>
+Signed-off-by: Andrew Morton <akpm@linux-foundation.org>
+Reviewed-by: David Hildenbrand (Arm) <david@kernel.org>
+Reviewed-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Reviewed-by: Mike Rapoport (Microsoft) <rppt@kernel.org>
+Cc: Liam R. Howlett <liam@infradead.org>
+Cc: Vlastimil Babka <vbabka@kernel.org>
+Cc: Suren Baghdasaryan <surenb@google.com>
+Cc: Michal Hocko <mhocko@suse.com>
+Cc: Jann Horn <jannh@google.com>
+Cc: Pedro Falcato <pfalcato@suse.de>
+Cc: <stable@vger.kernel.org>
+
+ drivers/char/mem.c |    2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 43a96b543f3251e106a7b0c35ffe907d82f740a2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/char/mem.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/char/mem.c b/drivers/char/mem.c
+index cca4529431f8a..1f18c1b073205 100644
+--- a/drivers/char/mem.c
++++ b/drivers/char/mem.c
+@@ -270,7 +270,7 @@ static pgprot_t phys_mem_access_prot(struct file *file, unsigned long pfn,
+ 				     unsigned long size, pgprot_t vma_prot)
+ {
+ #ifdef pgprot_noncached
+-	phys_addr_t offset = pfn << PAGE_SHIFT;
++	phys_addr_t offset = PFN_PHYS(pfn);
+ 
+ 	if (uncached_access(file, offset))
+ 		return pgprot_noncached(vma_prot);
+-- 
+2.47.3
+

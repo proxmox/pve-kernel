@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kang Chen <k.chen@smail.nju.edu.cn>
+Date: Tue, 10 Nov 2026 20:51:13 +0800
+Subject: [PATCH] sched_ext: make DSQ iterator stay drained after NULL
+
+[ Upstream commit fcbff7b56a881bbe041b6c5ba12831a3c1ac1bb4 ]
+
+nldsq_cursor_next_task() unlinks the iteration cursor when it reaches the
+end of the DSQ.  A later call sees list_empty(&cursor->node), starts
+from the DSQ head again, and returns the first task of the same
+iteration.
+
+The verifier relies on the iterator contract that once next() returns
+NULL it keeps returning NULL: process_iter_next_call() marks the
+iterator DRAINED and treats the result of later next() calls as the
+constant zero.  A restarted DSQ iteration therefore hands the BPF
+program a task pointer while the verifier believes R0 == 0.
+
+Remember the drained state in the cursor flags and return NULL on every
+later next() call.  The cursor has spare flag bits and the BPF-visible
+iterator layout is unchanged.
+
+Fixes: 650ba21b131e ("sched_ext: Implement DSQ iterator")
+Signed-off-by: Kang Chen <k.chen@smail.nju.edu.cn>
+Signed-off-by: Tejun Heo <tj@kernel.org>
+[ sashal: Moved the logic inline into bpf_iter_scx_dsq_next() because the helper nldsq_cursor_next_task() doesn't exist here, and dropped the HAS_REENQ enum context. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 1cffc7393cd55a2ae5493febe7d4a4ee55598f02)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/sched/ext.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/sched/ext.c b/kernel/sched/ext.c
+index f888acf182375..f60a3ad30f454 100644
+--- a/kernel/sched/ext.c
++++ b/kernel/sched/ext.c
+@@ -483,11 +483,13 @@ enum scx_dsq_iter_flags {
+ 	/* iterate in the reverse dispatch order */
+ 	SCX_DSQ_ITER_REV		= 1U << 16,
+ 
++	__SCX_DSQ_ITER_DRAINED		= 1U << 28,
+ 	__SCX_DSQ_ITER_HAS_SLICE	= 1U << 30,
+ 	__SCX_DSQ_ITER_HAS_VTIME	= 1U << 31,
+ 
+ 	__SCX_DSQ_ITER_USER_FLAGS	= SCX_DSQ_ITER_REV,
+ 	__SCX_DSQ_ITER_ALL_FLAGS	= __SCX_DSQ_ITER_USER_FLAGS |
++					  __SCX_DSQ_ITER_DRAINED |
+ 					  __SCX_DSQ_ITER_HAS_SLICE |
+ 					  __SCX_DSQ_ITER_HAS_VTIME,
+ };
+@@ -6954,7 +6956,7 @@ __bpf_kfunc struct task_struct *bpf_iter_scx_dsq_next(struct bpf_iter_scx_dsq *i
+ 	struct task_struct *p;
+ 	unsigned long flags;
+ 
+-	if (!kit->dsq)
++	if (!kit->dsq || (kit->cursor.flags & __SCX_DSQ_ITER_DRAINED))
+ 		return NULL;
+ 
+ 	raw_spin_lock_irqsave(&kit->dsq->lock, flags);
+@@ -6980,6 +6982,12 @@ __bpf_kfunc struct task_struct *bpf_iter_scx_dsq_next(struct bpf_iter_scx_dsq *i
+ 			list_move(&kit->cursor.node, &p->scx.dsq_list.node);
+ 	} else {
+ 		list_del_init(&kit->cursor.node);
++		/*
++		 * The verifier relies on an iterator which returned NULL to
++		 * keep returning NULL (see process_iter_next_call()), so
++		 * remember the drained state.
++		 */
++		kit->cursor.flags |= __SCX_DSQ_ITER_DRAINED;
+ 	}
+ 
+ 	raw_spin_unlock_irqrestore(&kit->dsq->lock, flags);
+-- 
+2.47.3
+

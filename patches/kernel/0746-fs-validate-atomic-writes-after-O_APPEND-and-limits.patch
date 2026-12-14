@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Thu, 12 Nov 2026 16:46:09 -0500
+Subject: [PATCH] fs: validate atomic writes after O_APPEND and limits
+
+[ Upstream commit bca5d7312f3772083a84f1fd172d11b7fc893701 ]
+
+An RWF_ATOMIC write on XFS with reflink can expose stale disk contents
+if O_APPEND or RLIMIT_FSIZE leaves it sector aligned but not block
+aligned.
+
+XFS and ext4 call generic_atomic_write_valid() on the range that the
+caller passed. But generic_write_checks() changes the range later:
+O_APPEND moves the position, and RLIMIT_FSIZE cuts the length. XFS can
+then fill only a part of a new block, and still map the whole block into
+the file:
+
+    block size 4096, i_size 512, O_APPEND
+    validated:        0 to 4095
+    written:          512 to 4607
+    new blocks:       0 to 8191
+    stale below EOF:  0 to 511
+
+The fix used here is to validate an atomic write in
+generic_write_checks(), after its range is final, and to refuse one that
+was cut. XFS no longer picks the path of an atomic write by the
+alignment of the range that the caller passed.
+
+Fixes: f096207d3276 ("xfs: Validate atomic writes")
+Fixes: 43c696f9d094 ("ext4: Check for atomic writes support in write iter")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Reviewed-by: Tal Zussman <tz2294@columbia.edu>
+Reviewed-by: Jan Kara <jack@suse.cz>
+Acked-by: Christian Brauner <brauner@kernel.org>
+Signed-off-by: Carlos Maiolino <cem@kernel.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit ccfdc959db58a28fabc3643d848a7f1e793f9f1c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/ext4/file.c    |  4 ----
+ fs/read_write.c   | 13 +++++++++++++
+ fs/xfs/xfs_file.c | 17 +++++++++++------
+ 3 files changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/fs/ext4/file.c b/fs/ext4/file.c
+index 277cda7e097a0..736b04315b848 100644
+--- a/fs/ext4/file.c
++++ b/fs/ext4/file.c
+@@ -716,10 +716,6 @@ ext4_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
+ 		if (len < EXT4_SB(inode->i_sb)->s_awu_min ||
+ 		    len > EXT4_SB(inode->i_sb)->s_awu_max)
+ 			return -EINVAL;
+-
+-		ret = generic_atomic_write_valid(iocb, from);
+-		if (ret)
+-			return ret;
+ 	}
+ 
+ 	if (iocb->ki_flags & IOCB_DIRECT)
+diff --git a/fs/read_write.c b/fs/read_write.c
+index e10543df986ba..bece724873ad6 100644
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -1776,6 +1776,19 @@ ssize_t generic_write_checks(struct kiocb *iocb, struct iov_iter *from)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * O_APPEND has moved the position and the file size limits have
++	 * shortened the write by now, so this is the range to validate.  An
++	 * atomic write is all or nothing, so refuse it if it got shorter.
++	 */
++	if (iocb->ki_flags & IOCB_ATOMIC) {
++		if (count != iov_iter_count(from))
++			return -EINVAL;
++		ret = generic_atomic_write_valid(iocb, from);
++		if (ret)
++			return ret;
++	}
++
+ 	iov_iter_truncate(from, count);
+ 	return iov_iter_count(from);
+ }
+diff --git a/fs/xfs/xfs_file.c b/fs/xfs/xfs_file.c
+index 923f22cb7ff75..8532db01f5a22 100644
+--- a/fs/xfs/xfs_file.c
++++ b/fs/xfs/xfs_file.c
+@@ -937,12 +937,21 @@ xfs_file_dio_write(
+ 	if ((iocb->ki_pos | count) & target->bt_logical_sectormask)
+ 		return -EINVAL;
+ 
++	/*
++	 * An atomic write is at least one block long, and generic_write_checks()
++	 * refuses it unless its final position is a multiple of its length.  So
++	 * there is no unaligned case to handle for it.
++	 */
++	if (iocb->ki_flags & IOCB_ATOMIC) {
++		if (xfs_is_zoned_inode(ip))
++			return xfs_file_dio_write_zoned(ip, iocb, from);
++		return xfs_file_dio_write_atomic(ip, iocb, from);
++	}
++
+ 	if ((iocb->ki_pos | count) & ip->i_mount->m_blockmask)
+ 		return xfs_file_dio_write_unaligned(ip, iocb, from);
+ 	if (xfs_is_zoned_inode(ip))
+ 		return xfs_file_dio_write_zoned(ip, iocb, from);
+-	if (iocb->ki_flags & IOCB_ATOMIC)
+-		return xfs_file_dio_write_atomic(ip, iocb, from);
+ 	return xfs_file_dio_write_aligned(ip, iocb, from,
+ 			&xfs_direct_write_iomap_ops, &xfs_dio_write_ops, NULL);
+ }
+@@ -1139,10 +1148,6 @@ xfs_file_write_iter(
+ 
+ 		if (ocount > xfs_get_atomic_write_max(ip))
+ 			return -EINVAL;
+-
+-		ret = generic_atomic_write_valid(iocb, from);
+-		if (ret)
+-			return ret;
+ 	}
+ 
+ 	if (IS_DAX(inode))
+-- 
+2.47.3
+

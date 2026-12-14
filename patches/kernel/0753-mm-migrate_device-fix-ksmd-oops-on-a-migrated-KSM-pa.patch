@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Fri, 13 Nov 2026 21:45:26 +0000
+Subject: [PATCH] mm/migrate_device: fix ksmd oops on a migrated KSM page
+
+commit 0f41c57aae7fb679e77e8a36f22acc34bc097fe8 upstream.
+
+After a KSM page is migrated to device private memory, ksmd can oops,
+and KSM then stops until reboot. A process that maps the page can also
+loop in page faults when it next accesses the page.
+
+The problem arises because KSM doesn't know not to try to look at device
+private memory that does not exist in the direct map.
+
+In addition, ksmd skips all device pages when it scans, so it drops its
+rmap of a KSM page which was migrated to device private or device
+coherent memory.
+
+Disallow migrating a KSM page to either by explicitly testing for this
+in __migrate_device_pages().
+
+Fixes: a5430dda8a3a ("mm/migrate: support un-addressable ZONE_DEVICE page in migration")
+Cc: stable@vger.kernel.org
+Signed-off-by: Chris Mason <mason@kernel.org>
+[ ljs: tweak commit message, comment, also refuse device coherent ]
+Tested-by: Gregory Price (Meta) <gourry@gourry.net>
+Acked-by: Balbir Singh <balbirs@nvidia.com>
+Reviewed-by: Alistair Popple <apopple@nvidia.com>
+Signed-off-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Reviewed-by: Chris Down <chris@chrisdown.name>
+Tested-by: Chris Down <chris@chrisdown.name>
+Acked-by: David Hildenbrand (Arm) <david@kernel.org>
+Link: https://patch.msgid.link/20261113-mason-migrate-et-al-fixes-v2-8-50a2ed382b61@kernel.org
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 6118e79f1dd50816fa89ffc2094c4ac21faa6c0b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ mm/migrate_device.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/mm/migrate_device.c b/mm/migrate_device.c
+index c4f6a1765056d..4cc04f5417549 100644
+--- a/mm/migrate_device.c
++++ b/mm/migrate_device.c
+@@ -1209,6 +1209,11 @@ static void __migrate_device_pages(unsigned long *src_pfns,
+ 
+ 		if (folio_is_device_private(newfolio) ||
+ 		    folio_is_device_coherent(newfolio)) {
++			/* KSM does not scan or track device pages. */
++			if (folio_test_ksm(folio)) {
++				src_pfns[i] &= ~MIGRATE_PFN_MIGRATE;
++				goto next;
++			}
+ 			if (mapping) {
+ 				/*
+ 				 * For now only support anonymous memory migrating to
+-- 
+2.47.3
+

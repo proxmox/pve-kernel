@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Herbert Xu <herbert@gondor.apana.org.au>
+Date: Fri, 13 Nov 2026 21:02:52 +0800
+Subject: [PATCH] mm: kvmalloc: Bail if called with soft or hard IRQs disabled
+
+[ Upstream commit 693c2e04e3f1d4c59af236e1211b7b8cb165a790 ]
+
+The function kvmalloc may call vmalloc under the hood even when
+used with GFP_ATOMIC.  However, vmalloc uses naked spin locks so
+it must not be called if the caller already holds spin locks that
+can be used in hard or soft IRQ context.
+
+Use the heuristic irqs_disabled() || in_softirq() to detect such
+callers and prevent them from using vmalloc.
+
+Reported-by: Liam R. Howlett (Google) <liam@infradead.org>
+Fixes: c6307674ed82 ("mm: kvmalloc: add non-blocking support for vmalloc")
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+Signed-off-by: Linus Torvalds <torvalds@linux-foundation.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit f0844aaa1144955010df4f375a6f2d8714dfc49a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ mm/slub.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/mm/slub.c b/mm/slub.c
+index 983745c1b5b38..1649954049ec2 100644
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -6781,6 +6781,14 @@ void *__kvmalloc_node_noprof(DECL_BUCKET_PARAMS(size, b), unsigned long align,
+ 	if (ret || size <= PAGE_SIZE)
+ 		return ret;
+ 
++	/*
++	 * vmalloc uses naked spin locks, so it must not be used if
++	 * the caller already holds a spin lock that can be used in
++	 * a soft or hard IRQ.  Use heuristics to detect this.
++	 */
++	if (irqs_disabled() || in_interrupt())
++		return NULL;
++
+ 	/* Don't even allow crazy sizes */
+ 	if (unlikely(size > INT_MAX)) {
+ 		WARN_ON_ONCE(!(flags & __GFP_NOWARN));
+-- 
+2.47.3
+

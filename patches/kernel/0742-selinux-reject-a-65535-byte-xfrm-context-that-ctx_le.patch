@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Arina Kharlamova <arina.kharlamova@mbzuai.ac.ae>
+Date: Tue, 24 Nov 2026 03:37:45 +0400
+Subject: [PATCH] selinux: reject a 65535-byte xfrm context that ctx_len cannot
+ hold
+
+commit ccdf17db1bca87a0a8cce47d51a3cb21290b8536 upstream.
+
+Commit 86c8db86af43 ("selinux: fix selinux_xfrm_alloc_user() to set
+correct ctx_len") made ctx_len count the terminating NUL. ctx_len is a
+__u16 and selinux_xfrm_alloc_user() only rejects str_len >= PAGE_SIZE.
+With 64K pages, str_len = 65535 passes, and ctx_len = str_len + 1 wraps
+to 0 (kmalloc_flex() stores the same truncated value first).
+
+ctx_str[] is __counted_by(ctx_len), so the following memcpy() of
+str_len bytes is checked against a buffer of size 0. With
+CONFIG_FORTIFY_SOURCE this ends in __fortify_panic():
+
+  memcpy: detected buffer overflow: 65535 byte write of buffer size 0
+  kernel BUG at lib/string_helpers.c:1044!
+  ...
+   selinux_xfrm_state_alloc+0x18/0x24
+   security_xfrm_state_alloc+0x3c/0x6c
+
+The memory written stays inside the allocation (65536 bytes for the
+string); without FORTIFY_SOURCE the context is stored with ctx_len 0.
+
+A user context of 65535 bytes can reach this hook through PF_KEY
+(af_key.c only limits sadb_x_ctx_len to PAGE_SIZE); the xfrm netlink
+path cannot, because there uctx->len (a __u16) includes the header.
+
+Reject a str_len that does not leave room for the NUL in ctx_len.
+
+Found while surveying callers of kmalloc_flex() whose __counted_by()
+counter is narrower than the count, with the help of an AI coding
+assistant (Claude); I reviewed the analysis and the fix. Tested on
+v7.4-rc2, arm64 with ARM64_64K_PAGES, FORTIFY_SOURCE and SELinux, under
+QEMU (GCC 15.2.0), with a KUnit case that passes a 65535-byte context to
+security_xfrm_state_alloc(): the unpatched kernel hits the BUG above,
+the patched one returns -ENOMEM. The PF_KEY path itself was not
+exercised.
+
+Cc: stable@vger.kernel.org
+Fixes: 86c8db86af43 ("selinux: fix selinux_xfrm_alloc_user() to set correct ctx_len")
+Signed-off-by: Arina Kharlamova <arina.kharlamova@mbzuai.ac.ae>
+Signed-off-by: Paul Moore <paul@paul-moore.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 64b34aa88b619a8e586b4c4d5053c4f4d741f626)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ security/selinux/xfrm.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/security/selinux/xfrm.c b/security/selinux/xfrm.c
+index 8e00b33065748..181748bb5eb35 100644
+--- a/security/selinux/xfrm.c
++++ b/security/selinux/xfrm.c
+@@ -85,7 +85,8 @@ static int selinux_xfrm_alloc_user(struct xfrm_sec_ctx **ctxp,
+ 		return -EINVAL;
+ 
+ 	str_len = uctx->ctx_len;
+-	if (str_len >= PAGE_SIZE)
++	/* ctx->ctx_len below includes the NUL and has to fit its type. */
++	if (str_len >= PAGE_SIZE || str_len >= type_max(ctx->ctx_len))
+ 		return -ENOMEM;
+ 
+ 	ctx = kmalloc_flex(*ctx, ctx_str, str_len + 1, gfp);
+-- 
+2.47.3
+
