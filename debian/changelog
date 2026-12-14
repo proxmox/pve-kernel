@@ -1,3 +1,102 @@
+proxmox-kernel-7.0 (7.0.14-35) trixie; urgency=medium
+
+  * virtualization, x86, arm64, Xen: make x86 SafeRET speculation mitigation
+    robust against NMIs, fix AMD MCE bank lookups, hide the arm64 Spectre-v1
+    fd hardening helpers from the compat vDSO, stop arm64 KVM guests during
+    vgic-its MOVALL handling and unwind partially allocated GICv4 vCPU
+    interrupts on failure (CVE-2026-145902), reject emulated SCSI target
+    data-in commands with a data-out buffer to stop vhost-scsi guests from
+    writing into read-only host-mapped pages, reject zero-size unmaps and
+    unmapped VMA gaps in vhost-vdpa, bound vdpa/mlx5 user MR KLM counts and
+    fix .dev_add error use-after-free and reset deadlocks, reject VDUSE
+    cross-domain file imports, fix TUN and TAP socket file use-after-free
+    bugs on release, fix vsock, virtio-mem, virtio-console, virtio-pmem,
+    virtio-balloon probe error, and ptp vmclock bugs, and apply the XSA-544
+    Xen backend and frontend security fixes (CVE-2026-145923,
+    CVE-2026-145924, CVE-2026-145925, CVE-2026-145926, CVE-2026-145927).
+
+  * memory management, scheduler, cgroups, io_uring: prevent stale writable
+    TLB entries from batched TLB flush generation reuse during page
+    unmapping, fix device-migration anon rmap use-after-free and KSM oops
+    bugs, bail out of kvmalloc() with IRQs disabled, split large folios in a
+    NOFS scope to avoid reclaim deadlocks, fix MADV_FREE PMD THP swapcache
+    handling, defer mm release asynchronously in vma_start_read() to avoid
+    BPF task_vma pgd_lock deadlocks, fix swapoff handling of large unmapped
+    swap-in folios, swapcache writeout, and DAX cachestat reporting, fix
+    scheduler load-tracking 32-bit overflow, cgroup migration, freezer, and
+    cpuset fork races, fix sched_ext DSQ iterator and runqueue lock tracking
+    (CVE-2026-68094, CVE-2026-145915), resolve a workqueue stall, and fix
+    io_uring SQPOLL RCU stalls, bundled receive buffer rechecks, folio
+    coalescing overflows, and memcg fallback accounting.
+
+  * filesystems, FUSE, virtiofs, btrfs, XFS: reject kernel-internal files
+    such as sealed memfds as FUSE passthrough backing files, avoid
+    truncating under a shared inode lock on direct I/O errors, size FUSE
+    directory reads for maximum entry lengths, fix virtiofs full-virtqueue
+    lost wakeups, unmount hangs from stuck FORGET requests, DAX range leaks,
+    and submount forget leaks, validate atomic writes after O_APPEND and
+    prefault writes beyond EOF, fix stat empty-path and libfs offset readdir
+    edge cases, fix btrfs loss of fsynced files after cross-directory link
+    and unlink, async direct-I/O truncation races, inline-extent reflink
+    zeroing, oversized logical-to-ino copies, root transaction barrier
+    ordering, shutdown errors, and zoned accounting, and fix XFS realtime
+    metadata bugs.
+
+  * storage, block, SCSI, ATA, NVMe: fix block discard alignment for
+    non-power-of-two granularities and bounce user PI buffers when reference
+    tags may be remapped, fix SCSI target zero-block protection, iSCSI
+    login/Time2Retain locking, TCMU inode use-after-free, Block Limits VPD
+    sizing, and device resume before SG_SCSI_RESET, fix NVMe PCI missed
+    doorbells after passthrough, NVMe multipath delayed-removal wraparound
+    and module refcount leaks, NVMe-TCP target connect header-digest buffer
+    sizing and alignment, and NVMe-FC target/host bugs, and add quirks for
+    Intel SSDSC2KB480G8 SATA timeouts, ADATA SU650 LPM, and Micron 2200 NVMe
+    33-page read corruption.
+
+  * networking, BPF, IPVS, XFRM, protocols: add BPF stack-write nospec
+    hardening and fix BPF verifier, struct_ops, trampoline tail-call,
+    sockmap, lwt_in, percpu array inner map, and redirect checksum bugs
+    (CVE-2026-98376, CVE-2026-143353, CVE-2026-143358, CVE-2026-143670,
+    CVE-2026-143677, CVE-2026-143679, CVE-2026-143684, CVE-2026-143690,
+    CVE-2026-143698, CVE-2026-143700, CVE-2026-143701), limit folio
+    refcounts when copying skb fragment references and clear stale
+    skb->mac_len when unsetting MAC headers (CVE-2026-143743), fix IPVS
+    destination reuse, connection deletion, and recursive expiration stack
+    overflow (CVE-2026-143470, CVE-2026-143471, CVE-2026-143574), prevent
+    kTLS/PSP decrypted payloads from leaking via fragmentation, ICMP errors,
+    or IPv6 redirects, break TLS connections on empty-record bursts
+    (CVE-2026-143188), remove TLS receive-wait stack recursion, flush
+    rt->from on IPv6 device flush (CVE-2026-143278), fix SRv6 seg6 OOB read,
+    IPv6 flowlabel limits, TCP GTSM/RTO/SYN-ACK/listen bugs and failed
+    listen() queue leaks, UDP GSO, SO_PEERPIDFD leaks, netfilter IPv6
+    reassembly limits, XFRM IPsec migration rollback, teardown, and IPv6
+    fragment handling, MPTCP, RDS, SCTP, AF_PACKET, AF_XDP, devlink, and tc
+    scheduler bugs.
+
+  * NIC drivers: clear r8169 RxOverflow before unmasking interrupts, fix
+    Mellanox mlx5 RoCE steering use-after-free, surprise-removal hangs,
+    E-Switch flowtable, arfs NULL dereference, HWS double free, QP debugfs
+    over-read, TC leaks, and IPsec locking, Intel ice/iavf RSS hash, LAG, VF
+    MSI-X, XDP, PTP, and DPLL bugs, Broadcom bnxt_en NQ acks, ring-free DMA
+    teardown, and agg page pool sizing, Microsoft mana XDP_REDIRECT
+    (CVE-2026-143214), and Google gve XDP teardown.
+
+  * tracing, perf, LSM, hardware, GPU: fix perf software-event sigtrap
+    handling (CVE-2026-143673), inherited lost-event counts, and two context
+    use-after-free bugs, switch ftrace ops for kprobes with post-handlers
+    (CVE-2026-145914), fix uprobes, tracing histogram synthetic string
+    validation, RCU event filter freeing, backup autoremove deadlock and
+    use-after-free, tracepoint, kprobe/fprobe SRCU protection, ring-buffer,
+    LSM audit NULL current->fs crashes and copy-up cred leaks, and SELinux
+    policy/AVC bugs, fix TTY reopen, xHCI/USB HCD use-after-free bugs, Intel
+    HFI thermal sizing, HPE hpwdt setup, PCI bridge bus caching, and ACPI
+    _UID matching, and fix drm/pagemap (CVE-2026-89805), AMD amdgpu/amdkfd
+    TLB invalidation, BO free sync, IMU release, and CRIU queue restore
+    (CVE-2026-143650, CVE-2026-143651, CVE-2026-143653, CVE-2026-143655),
+    and Intel xe/i915 GPU bugs.
+
+ -- Proxmox Support Team <support@proxmox.com>  Mon, 14 Dec 2026 20:49:48 +0100
+
 proxmox-kernel-7.0 (7.0.14-34) trixie; urgency=medium
 
   * update sources to Ubuntu-7.0.0-51.51, incorporating the upstream stable
