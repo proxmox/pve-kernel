@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yaohan Li <shunsheng1218@gmail.com>
+Date: Thu, 5 Nov 2026 19:44:50 +0800
+Subject: [PATCH] virtio_console: defer HVC polling out of the virtqueue
+ callback
+
+[ Upstream commit bf04ebd04ece76f4d1f52ea45b518e0da9fde1aa ]
+
+The input virtqueue callback calls hvc_poll() on port->cons.hvc
+without any synchronization against HVC adapter removal.  A port
+removed via a VIRTIO_CONSOLE_PORT_REMOVE control message runs
+unplug_port() -> hvc_remove(), which drops the adapter's last
+tty_port reference and frees it, while the callback may still be
+about to dereference the freed adapter:
+
+    BUG: KASAN: slab-use-after-free in _raw_spin_lock_irqsave
+    BUG: KASAN: slab-use-after-free in __hvc_poll
+
+Both sides hold only the port kref; nothing protects
+struct hvc_struct between the callback's pointer read and its use.
+
+Do not touch the adapter from hard IRQ context at all.  Only wake
+the HVC worker with hvc_kick(): khvcd polls registered adapters
+while holding hvc_structs_mutex, which also serializes
+hvc_port_destruct() before it removes the adapter from the list
+and frees it, so the worker can never poll a removed adapter.  The
+callback now only reads the adapter pointer value (never
+dereferences it) to decide whether to kick; a stale value can cause
+at most a harmless extra kick.  The IS_ERR_OR_NULL() check also
+avoids waking the worker for a port whose hvc_alloc() failed.
+
+The price is one extra scheduling latency for console input
+delivery.  A 64-byte echo benchmark over a virtio console port
+shows no significant difference (RTT p50 0.089 ms vs 0.083 ms,
+855 vs 767 msg/s).
+
+The race and the fix were verified with an injection-assisted QEMU
+setup: stalling the callback between the waitqueue wakeup and the
+adapter access while a QMP device_del removes the port produces six
+slab-use-after-free reports per run on the unpatched kernel and
+zero reports with this change.
+
+This issue was investigated and the fix was developed with AI
+assistance (ZCode/GLM-4).
+
+Fixes: 203baab8ba319 ("virtio: console: Introduce function to hand off data from host to readers")
+Signed-off-by: Yaohan Li <shunsheng1218@gmail.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Message-ID: <20261105114450.971521-1-shunsheng1218@gmail.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 9be86f54f137def491e23a993353abb1251091b2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/char/virtio_console.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/char/virtio_console.c b/drivers/char/virtio_console.c
+index f62dbe76f349f..e7fef54a585b4 100644
+--- a/drivers/char/virtio_console.c
++++ b/drivers/char/virtio_console.c
+@@ -1758,7 +1758,14 @@ static void in_intr(struct virtqueue *vq)
+ 
+ 	wake_up_interruptible(&port->waitqueue);
+ 
+-	if (is_console_port(port) && hvc_poll(port->cons.hvc))
++	/*
++	 * Leave HVC polling to the khvcd thread: it walks its adapter list
++	 * under hvc_structs_mutex, which also serializes adapter
++	 * destruction, so it cannot poll a removed adapter.  Do not touch
++	 * the adapter here: hvc_remove() can free it concurrently during
++	 * port unplug and this callback holds no reference to it.
++	 */
++	if (!IS_ERR_OR_NULL(READ_ONCE(port->cons.hvc)))
+ 		hvc_kick();
+ 
+ 	kref_put(&port->kref, remove_port);
+-- 
+2.47.3
+

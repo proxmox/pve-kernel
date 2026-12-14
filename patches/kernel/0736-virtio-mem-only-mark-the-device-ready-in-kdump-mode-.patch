@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuho Choi <oss.patchbox@gmail.com>
+Date: Mon, 2 Nov 2026 15:35:16 -0500
+Subject: [PATCH] virtio-mem: only mark the device ready in kdump mode with
+ vmcore support
+
+[ Upstream commit d2fd2fa64ed41fd752973fed1013e26e3d196f34 ]
+
+virtio_mem_init_kdump() marks the device DRIVER_OK before it checks for
+CONFIG_PROC_VMCORE. Without vmcore support it then fails with -EBUSY,
+and virtio_mem_probe() deletes the virtqueue on that error path without
+resetting the device first. The device is left with DRIVER_OK set and a
+queue that points at freed memory. Nothing has been queued at that
+point, so the device has nothing to process, but the driver should not
+leave a device it is giving up on marked ready.
+
+Before commit a9403425b3cf ("virtio-mem: mark device ready before
+registering callbacks in kdump mode"), virtio_mem_probe() called
+virtio_device_ready() only after virtio_mem_init() had succeeded, so this
+path never exposed a ready device.
+
+Move virtio_device_ready() into the CONFIG_PROC_VMCORE branch, right
+before the vmcore callbacks that need it are registered, so the -EBUSY
+path never sets DRIVER_OK.
+
+Fixes: a9403425b3cf ("virtio-mem: mark device ready before registering callbacks in kdump mode")
+Signed-off-by: Yuho Choi <oss.patchbox@gmail.com>
+Acked-by: David Hildenbrand (Arm) <david@kernel.org>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Message-ID: <20261102203518.436327-2-oss.patchbox@gmail.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 151a213e23eb01e64d5801462bc906e5ede5add4)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/virtio/virtio_mem.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/virtio/virtio_mem.c b/drivers/virtio/virtio_mem.c
+index 48051e9e98abf..a538e711ab3dd 100644
+--- a/drivers/virtio/virtio_mem.c
++++ b/drivers/virtio/virtio_mem.c
+@@ -2817,9 +2817,9 @@ static int virtio_mem_vmcore_get_device_ram(struct vmcore_cb *cb,
+ 
+ static int virtio_mem_init_kdump(struct virtio_mem *vm)
+ {
++#ifdef CONFIG_PROC_VMCORE
+ 	/* We must be prepared to receive a callback immediately. */
+ 	virtio_device_ready(vm->vdev);
+-#ifdef CONFIG_PROC_VMCORE
+ 	dev_info(&vm->vdev->dev, "memory hot(un)plug disabled in kdump kernel\n");
+ 	vm->vmcore_cb.pfn_is_ram = virtio_mem_vmcore_pfn_is_ram;
+ #ifdef CONFIG_PROC_VMCORE_DEVICE_RAM
+-- 
+2.47.3
+

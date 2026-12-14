@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lee Jones <lee@kernel.org>
+Date: Fri, 27 Nov 2026 20:10:00 +0000
+Subject: [PATCH] Input: xen-kbdfront - check info->ptr and info->kbd before
+ dereferencing
+
+When XenStore disables either the pointer or keyboard device,
+xenkbd_probe() leaves info->ptr or info->kbd as NULL.
+xenkbd_handle_key_event() dereferences info->ptr->keybit and
+info->kbd->keybit before checking whether those pointers are valid,
+causing a NULL pointer dereference in interrupt context on key events.
+
+Check info->ptr and info->kbd before testing their keybit masks and
+remove the unreachable NULL check below.
+
+Fixes: 3ef8a2eeb6dc ("Input: xen-kbdfront - allow better run-time configuration")
+Closes: https://sashiko.dev/#/bug/linux-9e0f9c2c-45ab-4045-80b4-47629154e917
+Cc: stable@vger.kernel.org
+Signed-off-by: Lee Jones <lee@kernel.org>
+Link: https://patch.msgid.link/20261127201050.3532488-7-lee@kernel.org
+Signed-off-by: Dmitry Torokhov <dmitry.torokhov@gmail.com>
+(cherry picked from commit 19ac3e9cc71193de1036320cb2f6daaeb2feb905)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/input/misc/xen-kbdfront.c | 7 ++-----
+ 1 file changed, 2 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/input/misc/xen-kbdfront.c b/drivers/input/misc/xen-kbdfront.c
+index f95aefedf0264..25279aba6bc77 100644
+--- a/drivers/input/misc/xen-kbdfront.c
++++ b/drivers/input/misc/xen-kbdfront.c
+@@ -98,9 +98,9 @@ static void xenkbd_handle_key_event(struct xenkbd_info *info,
+ 		return;
+ 	}
+ 
+-	if (test_bit(keycode, info->ptr->keybit)) {
++	if (info->ptr && test_bit(keycode, info->ptr->keybit)) {
+ 		dev = info->ptr;
+-	} else if (test_bit(keycode, info->kbd->keybit)) {
++	} else if (info->kbd && test_bit(keycode, info->kbd->keybit)) {
+ 		dev = info->kbd;
+ 		if (value && test_bit(keycode, info->kbd->key))
+ 			value = 2; /* Mark as autorepeat */
+@@ -109,9 +109,6 @@ static void xenkbd_handle_key_event(struct xenkbd_info *info,
+ 		return;
+ 	}
+ 
+-	if (unlikely(!dev))
+-		return;
+-
+ 	input_event(dev, EV_KEY, keycode, value);
+ 	input_sync(dev);
+ }
+-- 
+2.47.3
+

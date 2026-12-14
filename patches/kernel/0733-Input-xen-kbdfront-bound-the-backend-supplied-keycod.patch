@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guo Zihao <guozh23@xiaopeng.com>
+Date: Fri, 6 Nov 2026 10:02:17 +0800
+Subject: [PATCH] Input: xen-kbdfront - bound the backend-supplied keycode
+
+Keycodes arrive from the shared ring the backend writes:
+
+	if (test_bit(key->keycode, info->ptr->keybit)) {
+		dev = info->ptr;
+	} else if (test_bit(key->keycode, info->kbd->keybit)) {
+		...
+	} else {
+		pr_warn("unhandled keycode 0x%x\n", key->keycode);
+		return;
+	}
+
+The keycode is a plain u32 from the ring page, while the keybit
+bitmaps it is tested against are sized for the KEY_CNT keycode bits
+declared to the input core. A backend that sends a keycode at or
+above KEY_CNT makes test_bit() read past the bitmap to decide which
+device gets the event, and no keycode at or above KEY_MAX is a valid
+EV_KEY code in the first place.
+
+Since the event sits in memory the backend keeps writing access to,
+the keycode must also be fetched exactly once: re-reading key->keycode
+after the bounds check would let a concurrent backend write feed an
+unchecked value to test_bit() and input_event(). Snapshot the keycode
+into a local variable with READ_ONCE() before validating it, and use
+the snapshot (as well as the already snapshotted pressed value)
+throughout.
+
+Ignore keycodes the bitmaps cannot hold.
+
+Fixes: 4ee36dc08e5c ("xen pvfb: Para-virtual framebuffer, keyboard and pointer driver")
+Cc: stable@vger.kernel.org
+Signed-off-by: Guo Zihao <guozh23@xiaopeng.com>
+Link: https://patch.msgid.link/20261106020217.48481-1-guozh23@xiaopeng.com
+Signed-off-by: Dmitry Torokhov <dmitry.torokhov@gmail.com>
+(cherry picked from commit 141bafd1ff19e080676accff7ece4ca8e91017b6)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/input/misc/xen-kbdfront.c | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/input/misc/xen-kbdfront.c b/drivers/input/misc/xen-kbdfront.c
+index 6471d836f6fe6..f95aefedf0264 100644
+--- a/drivers/input/misc/xen-kbdfront.c
++++ b/drivers/input/misc/xen-kbdfront.c
+@@ -91,22 +91,28 @@ static void xenkbd_handle_key_event(struct xenkbd_info *info,
+ {
+ 	struct input_dev *dev;
+ 	int value = key->pressed;
++	u32 keycode = READ_ONCE(key->keycode);
+ 
+-	if (test_bit(key->keycode, info->ptr->keybit)) {
++	if (keycode >= KEY_MAX) {
++		pr_warn("unhandled keycode 0x%x\n", keycode);
++		return;
++	}
++
++	if (test_bit(keycode, info->ptr->keybit)) {
+ 		dev = info->ptr;
+-	} else if (test_bit(key->keycode, info->kbd->keybit)) {
++	} else if (test_bit(keycode, info->kbd->keybit)) {
+ 		dev = info->kbd;
+-		if (key->pressed && test_bit(key->keycode, info->kbd->key))
++		if (value && test_bit(keycode, info->kbd->key))
+ 			value = 2; /* Mark as autorepeat */
+ 	} else {
+-		pr_warn("unhandled keycode 0x%x\n", key->keycode);
++		pr_warn("unhandled keycode 0x%x\n", keycode);
+ 		return;
+ 	}
+ 
+ 	if (unlikely(!dev))
+ 		return;
+ 
+-	input_event(dev, EV_KEY, key->keycode, value);
++	input_event(dev, EV_KEY, keycode, value);
+ 	input_sync(dev);
+ }
+ 
+-- 
+2.47.3
+
