@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:29:00 +0000
+Subject: [PATCH] bpf: Check that a program and a struct_ops map are for the
+ same struct
+
+[ Upstream commit 80184a7381c11eae0103f0c432e2adf6a5fd476f ]
+
+A map takes a program when the id of the struct and the index of the
+member are the same. Ids of types are not unique among modules. Compare
+BTF too.
+
+BPF_PROG_ASSOC_STRUCT_OPS takes any struct_ops map, and the callers of
+bpf_prog_get_assoc_struct_ops() take the result for their own struct.
+Pass the struct_ops that the caller wants, return NULL for another one.
+The callers are scx_prog_sched() of sched_ext and bpf_testmod, they
+change with the prototype.
+
+Fixes: f6be98d19985 ("bpf, net: switch to dynamic registration")
+Fixes: b5709f6d26d6 ("bpf: Support associating BPF program with struct_ops")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-10-alexei.starovoitov@gmail.com
+[ sashal: Omitted the hunks that depend on BPF_PROG_ASSOC_STRUCT_OPS because the feature is absent. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 06f915e350732db9559c2548d1a4c264d47b356c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/bpf_struct_ops.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/kernel/bpf/bpf_struct_ops.c b/kernel/bpf/bpf_struct_ops.c
+index 43802d79c5891..7227aa6fad63a 100644
+--- a/kernel/bpf/bpf_struct_ops.c
++++ b/kernel/bpf/bpf_struct_ops.c
+@@ -816,6 +816,7 @@ static long bpf_struct_ops_map_update_elem(struct bpf_map *map, void *key,
+ 		}
+ 
+ 		if (prog->type != BPF_PROG_TYPE_STRUCT_OPS ||
++		    prog->aux->attach_btf != st_map->btf ||
+ 		    prog->aux->attach_btf_id != st_ops_desc->type_id ||
+ 		    prog->expected_attach_type != i) {
+ 			bpf_prog_put(prog);
+-- 
+2.47.3
+

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Wed, 25 Nov 2026 03:28:59 +0000
+Subject: [PATCH] bpf: Reserve cookie and ip in the trampoline for tail calls
+
+[ Upstream commit bf675c92165500367509fc126338ef3dea4611ed ]
+
+The trampoline has a session cookie and the address of the function
+only when the program that is attached asks for them. After a tail call
+bpf_get_func_ip() returns what is on the stack, and
+bpf_session_cookie() points to the first argument, which the trampoline
+passes to the function:
+
+  KASAN: maybe wild-memory-access in range [0x4141414141414148-0x414141414141414f]
+  RIP: 0010:vfs_truncate+0x32/0x450
+
+Ask for both when the program has a tail call.
+
+Fixes: 9b99edcae5c8 ("bpf: Add bpf_get_func_ip helper for tracing programs")
+Fixes: eeee4239dbb1 ("bpf: support fsession for bpf_session_cookie")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261125032938.670542-9-alexei.starovoitov@gmail.com
+[ sashal: Adapted the hunk from the split-out fixups file to the tail-call branch in verifier.c and dropped the session_cookie/fsession part, since those features don't exist here. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit b3a22dd73525f60eea9fc6f164c143ccbc01b696)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/verifier.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/kernel/bpf/verifier.c b/kernel/bpf/verifier.c
+index 2761e052e2bb7..a07d46bcddedc 100644
+--- a/kernel/bpf/verifier.c
++++ b/kernel/bpf/verifier.c
+@@ -24222,6 +24222,7 @@ static int do_misc_fixups(struct bpf_verifier_env *env)
+ 			 * the program array.
+ 			 */
+ 			prog->cb_access = 1;
++			prog->call_get_func_ip = 1;
+ 			if (!allow_tail_call_in_subprogs(env))
+ 				prog->aux->stack_depth = MAX_BPF_STACK;
+ 			prog->aux->max_pkt_offset = MAX_PACKET_OFF;
+-- 
+2.47.3
+

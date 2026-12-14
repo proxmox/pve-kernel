@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexei Starovoitov <ast@kernel.org>
+Date: Thu, 26 Nov 2026 03:38:13 +0000
+Subject: [PATCH] bpf: Undo insn aux changes of a failed speculative path
+
+[ Upstream commit fa84f87e42af9ffa3f777d4ea3b8c4f82a5a7436 ]
+
+If a check fails on a speculative path, do_check() adds a nospec before
+the insn and ends the path. The check can have written nospec_result
+and ctx_field_size of the insn already. The other paths can use the
+insn with another type of pointer, so these values do not apply to them.
+
+Save both fields before the check and restore them.
+
+Fixes: d6f1c85f2253 ("bpf: Fall back to nospec for Spectre v1")
+Signed-off-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://patch.msgid.link/20261126033816.4124847-2-alexei.starovoitov@gmail.com
+[ sashal: Adapted the hunks to this tree's do_check(), which has extra stack-write-marks handling and an int err, marks_err; declaration, because the cherry-pick conflicted on context. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit de94f0ea502c2dd78cb379714fbe77953f7441fd)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/bpf/verifier.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/bpf/verifier.c b/kernel/bpf/verifier.c
+index 65ca959ed827b..e1629a32a3d6e 100644
+--- a/kernel/bpf/verifier.c
++++ b/kernel/bpf/verifier.c
+@@ -21636,7 +21636,8 @@ static int do_check(struct bpf_verifier_env *env)
+ 	for (;;) {
+ 		struct bpf_insn *insn;
+ 		struct bpf_insn_aux_data *insn_aux;
+-		int err, marks_err;
++		int err, marks_err, ctx_field_size;
++		bool nospec_result;
+ 
+ 		/* reset current history entry on each new instruction */
+ 		env->cur_hist_ent = NULL;
+@@ -21731,6 +21732,8 @@ static int do_check(struct bpf_verifier_env *env)
+ 		if (state->speculative && insn_aux->nospec)
+ 			goto process_bpf_exit;
+ 
++		nospec_result = insn_aux->nospec_result;
++		ctx_field_size = insn_aux->ctx_field_size;
+ 		err = bpf_reset_stack_write_marks(env, env->insn_idx);
+ 		if (err)
+ 			return err;
+@@ -21749,6 +21752,8 @@ static int do_check(struct bpf_verifier_env *env)
+ 			 * markings for alu sanitization.
+ 			 */
+ 			insn_aux->alu_state = 0;
++			insn_aux->nospec_result = nospec_result;
++			insn_aux->ctx_field_size = ctx_field_size;
+ 			goto process_bpf_exit;
+ 		} else if (err < 0) {
+ 			return err;
+-- 
+2.47.3
+
