@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mario Limonciello <mario.limonciello@amd.com>
+Date: Thu, 19 Nov 2026 13:21:19 -0600
+Subject: [PATCH] PCI: Cache bridge firmware secondary bus number
+
+commit c5f687cb477cb7c541d2421592470392874c14be upstream.
+
+Drivers such as amdgpu and radeon need the bus number firmware assigned
+to a device to match it against firmware tables like VFCT. The PCI core
+may renumber buses (e.g. with pci=realloc), after which the runtime
+number no longer reflects what firmware programmed.
+
+Record the bridge's secondary bus number in its struct pci_dev when
+pci_read_bridge_windows() reads the bus number register. This happens
+once, when the bridge is first enumerated and before any renumbering,
+so the value is what firmware left at FW/OS handoff. Devices behind the
+bridge can then retrieve their firmware bus number via their upstream
+bridge.
+
+Fixes: 11c141672045 ("drm/amdgpu: Fix VFCT bus number matching with soft filter")
+Fixes: 4059e2f02c8a ("drm/radeon: Fix VFCT bus number matching with soft filter")
+Acked-by: Alex Deucher <alexander.deucher@amd.com>
+Acked-by: Bjorn Helgaas <bhelgaas@google.com>
+Link: https://patch.msgid.link/20261119-vfct-regression-v8-v8-1-12463194e457@amd.com
+Signed-off-by: Mario Limonciello <mario.limonciello@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 03b711fae4ea6071baf96506f56f78c98fbc045d)
+Cc: stable@vger.kernel.org
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit edd7b577c96397ffe1b9e1edaf0c10a26d83b7b1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/pci/probe.c | 1 +
+ include/linux/pci.h | 2 ++
+ 2 files changed, 3 insertions(+)
+
+diff --git a/drivers/pci/probe.c b/drivers/pci/probe.c
+index 09d30d53ba66a..13efaf1935738 100644
+--- a/drivers/pci/probe.c
++++ b/drivers/pci/probe.c
+@@ -524,6 +524,7 @@ static void pci_read_bridge_windows(struct pci_dev *bridge)
+ 	res.flags = IORESOURCE_BUS;
+ 	res.start = FIELD_GET(PCI_SECONDARY_BUS_MASK, buses);
+ 	res.end = FIELD_GET(PCI_SUBORDINATE_BUS_MASK, buses);
++	bridge->fw_sec_busnr = res.start;
+ 	pci_info(bridge, "PCI bridge to %pR%s\n", &res,
+ 		 bridge->transparent ? " (subtractive decode)" : "");
+ 
+diff --git a/include/linux/pci.h b/include/linux/pci.h
+index a158770b032e2..fc34095a22666 100644
+--- a/include/linux/pci.h
++++ b/include/linux/pci.h
+@@ -362,6 +362,8 @@ struct pci_dev {
+ 	struct pci_slot	*slot;		/* Physical slot this device is in */
+ 
+ 	unsigned int	devfn;		/* Encoded device & function index */
++	/* Bridge secondary bus number at FW/OS handoff */
++	unsigned char	fw_sec_busnr;
+ 	unsigned short	vendor;
+ 	unsigned short	device;
+ 	unsigned short	subsystem_vendor;
+-- 
+2.47.3
+

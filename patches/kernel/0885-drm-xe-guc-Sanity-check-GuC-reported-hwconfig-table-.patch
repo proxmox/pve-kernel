@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Date: Tue, 8 Sep 2026 16:18:57 -0700
+Subject: [PATCH] drm/xe/guc: Sanity check GuC-reported hwconfig table size
+
+[ Upstream commit 768b0a41fe043deeacca43848f141cb8eff5eaca ]
+
+The size of the hwconfig table is reported by the GuC in the DATA0 field
+of the GET_HWCONFIG MMIO response. That field is 28 bits wide, so
+theoretically the firmware can claim a table of up to ~256MB, but in
+reality the table is much smaller.
+
+Use an upper bound of 4K to check the returned size.
+
+Discovered using AI-assisted static analysis confirmed by Intel Product
+Security.
+
+Reported-by: Martin Hodo <martin.hodo@intel.com>
+Fixes: dd08ebf6c352 ("drm/xe: Introduce a new DRM driver for Intel GPUs")
+Signed-off-by: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Reviewed-by: Jesus Narvaez <jesus.narvaez@intel.com>
+Link: https://patch.msgid.link/20260908231854.1218934-6-umesh.nerlige.ramappa@intel.com
+(cherry picked from commit 264ec299c7001ec40f589d1f71cd5542a04cf65a)
+Signed-off-by: Matthew Brost <matthew.brost@intel.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit dfcbf311d9e597fa0db928f320c36ea0bdb0c9de)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/xe/xe_guc_hwconfig.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/drivers/gpu/drm/xe/xe_guc_hwconfig.c b/drivers/gpu/drm/xe/xe_guc_hwconfig.c
+index b300901dbb8e1..fb8caf6e9240f 100644
+--- a/drivers/gpu/drm/xe/xe_guc_hwconfig.c
++++ b/drivers/gpu/drm/xe/xe_guc_hwconfig.c
+@@ -5,16 +5,29 @@
+ 
+ #include "xe_guc_hwconfig.h"
+ 
++#include <linux/sizes.h>
++
+ #include <drm/drm_managed.h>
+ #include <drm/drm_print.h>
+ 
+ #include "abi/guc_actions_abi.h"
+ #include "xe_bo.h"
+ #include "xe_device_types.h"
++#include "xe_gt_printk.h"
+ #include "xe_gt_types.h"
+ #include "xe_guc.h"
+ #include "xe_map.h"
+ 
++/*
++ * The hwconfig table is a small KLV blob, but its length is reported by the
++ * GuC in the 28-bit DATA0 field of the MMIO response, i.e. it can claim up to
++ * 256MB. Since the reported size drives both a GGTT-pinned BO allocation that
++ * lives for the whole device lifetime and several kzalloc()s in the readers,
++ * sanity check it against a generous upper bound instead of trusting the
++ * firmware value blindly.
++ */
++#define XE_GUC_HWCONFIG_MAX_SIZE	SZ_4K
++
+ static int send_get_hwconfig(struct xe_guc *guc, u64 ggtt_addr, u32 size)
+ {
+ 	u32 action[] = {
+@@ -34,6 +47,12 @@ static int guc_hwconfig_size(struct xe_guc *guc, u32 *size)
+ 	if (ret < 0)
+ 		return ret;
+ 
++	if (ret > XE_GUC_HWCONFIG_MAX_SIZE) {
++		xe_gt_err(guc_to_gt(guc), "GuC reported invalid hwconfig table size %u (max %u)\n",
++			  ret, (u32)XE_GUC_HWCONFIG_MAX_SIZE);
++		return -EPROTO;
++	}
++
+ 	*size = ret;
+ 	return 0;
+ }
+-- 
+2.47.3
+

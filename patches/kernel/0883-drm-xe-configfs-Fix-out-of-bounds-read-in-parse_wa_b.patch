@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stuart Summers <stuart.summers@intel.com>
+Date: Mon, 30 Nov 2026 23:24:40 +0000
+Subject: [PATCH] drm/xe/configfs: Fix out-of-bounds read in
+ parse_wa_bb_lines()
+
+[ Upstream commit d271007c14df6c3d712cb4703621d65d79663655 ]
+
+The outer loop advances the cursor unconditionally at the end of each
+iteration. When the last token of a line is terminated by the NUL rather
+than by whitespace, e.g. "echo -n 'rcs cmd 1'", the cursor is already on
+the NUL and the increment steps past the end of the buffer, so the loop
+condition reads out of bounds. The leading strspn(p, " \t\n") already
+skips the line separators, and every iteration consumes at least the
+engine class token, so dropping the increment keeps the loop making
+progress.
+
+Fixes: 39ac06f70062 ("drm/xe/configfs: Add post context restore bb")
+
+Signed-off-by: Stuart Summers <stuart.summers@intel.com>
+Reviewed-by: Rodrigo Vivi <rodrigo.vivi@intel.com>
+Link: https://patch.msgid.link/20261130232438.584409-12-stuart.summers@intel.com
+Signed-off-by: Rodrigo Vivi <rodrigo.vivi@intel.com>
+(cherry picked from commit 999f1beb660d95b51da14717afe83ec3464438ac)
+Signed-off-by: Matthew Brost <matthew.brost@intel.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 890377d6cfb7538005fd21f66e5f33663212326e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/xe/xe_configfs.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/xe/xe_configfs.c b/drivers/gpu/drm/xe/xe_configfs.c
+index 7fd07d1280bb1..faa48834029db 100644
+--- a/drivers/gpu/drm/xe/xe_configfs.c
++++ b/drivers/gpu/drm/xe/xe_configfs.c
+@@ -690,7 +690,11 @@ static ssize_t parse_wa_bb_lines(const char *lines,
+ 	ssize_t dwords = 0, ret;
+ 	const char *p;
+ 
+-	for (p = lines; *p; p++) {
++	/*
++	 * Each iteration consumes at least the engine class token if it doesn't
++	 * error out, so the loop always makes progress without advancing @p.
++	 */
++	for (p = lines; *p;) {
+ 		const struct engine_info *info = NULL;
+ 		u32 val, val2;
+ 
+-- 
+2.47.3
+

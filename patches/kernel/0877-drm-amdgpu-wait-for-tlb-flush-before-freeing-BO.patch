@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Cheng <benjamin.cheng@amd.com>
+Date: Tue, 13 Oct 2026 14:39:44 -0400
+Subject: [PATCH] drm/amdgpu: wait for tlb flush before freeing BO
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+[ Upstream commit 11f1080ba1bd3df2b2539dab878b3e2a0a89681f ]
+
+On gem object close, we previously only attached the fence of its own
+clear_freed() call to the BO's resv. If an unmap of this BO happened
+prior to the close call, clear_freed() would be invoked, leaving
+vm->freed empty, and no meaningful fence to be attached to the resv.
+Because of that the memory may be freed before the TLB flush is
+complete, and give a running userq potential access to a stale
+address translation.
+
+Fix this by attaching the last_tlb_inv fence to the BO's resv.
+
+Fixes: a1d201e16940 ("drm/amdgpu: enable GFX-V11 userqueue support")
+Signed-off-by: Benjamin Cheng <benjamin.cheng@amd.com>
+Reviewed-by: Christian König <christian.koenig@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit ab88e18030a1f2c340f64172287af19d1a48d3cc)
+Cc: stable@vger.kernel.org
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 63cdcea88740a4d9962c5a4443c66776a8b7eb7b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_gem.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_gem.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_gem.c
+index e9a8a51a87ebe..87b92dfa1dbc2 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_gem.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_gem.c
+@@ -327,7 +327,7 @@ static void amdgpu_gem_object_close(struct drm_gem_object *obj,
+ 
+ 	drm_exec_init(&exec, DRM_EXEC_IGNORE_DUPLICATES, 0);
+ 	drm_exec_until_all_locked(&exec) {
+-		r = drm_exec_prepare_obj(&exec, &bo->tbo.base, 1);
++		r = drm_exec_prepare_obj(&exec, &bo->tbo.base, 2); /* clear_freed + last_tlb_inv */
+ 		drm_exec_retry_on_contention(&exec);
+ 		if (unlikely(r))
+ 			goto out_unlock;
+@@ -358,11 +358,14 @@ static void amdgpu_gem_object_close(struct drm_gem_object *obj,
+ 		dev_err(adev->dev, "failed to clear page "
+ 			"tables on GEM object close (%ld)\n", r);
+ 	if (r || !fence)
+-		goto out_unlock;
++		goto out_tlb;
+ 
+ 	amdgpu_bo_fence(bo, fence, true);
+ 	dma_fence_put(fence);
+ 
++out_tlb:
++	amdgpu_bo_fence(bo, vm->last_tlb_inv, true);
++
+ out_unlock:
+ 	if (r && !drm_dev_is_unplugged(adev_to_drm(adev)))
+ 		dev_err(adev->dev, "leaking bo va (%ld)\n", r);
+-- 
+2.47.3
+

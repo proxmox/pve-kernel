@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bommu Krishnaiah <krishnaiah.bommu@intel.com>
+Date: Fri, 20 Nov 2026 12:38:21 +0530
+Subject: [PATCH] drm/xe: Hold a fence reference while waiting for migration
+
+[ Upstream commit 9380796af998e82fc9165ccd98c6876a1afddac3 ]
+
+xe_migrate_wait() reads m->fence without job_mutex, while migration
+submissions replace the pointer and drop the previous reference under
+that mutex. A concurrent replacement could leave the waiter accessing
+a fence whose reference has been released.
+
+Take a fence reference under job_mutex, then wait and release
+the reference outside the lock. This protects the snapshot without holding
+the submission mutex throughout the wait. Callers must still quiesce
+submissions when they require the migration context to be idle.
+
+Fixes: dd08ebf6c352 ("drm/xe: Introduce a new DRM driver for Intel GPUs")
+
+Cc: Matthew Brost <matthew.brost@intel.com>
+Signed-off-by: Bommu Krishnaiah <krishnaiah.bommu@intel.com>
+Reviewed-by: Matthew Brost <matthew.brost@intel.com>
+Signed-off-by: Matthew Brost <matthew.brost@intel.com>
+Link: https://patch.msgid.link/20261120070822.3834209-2-krishnaiah.bommu@intel.com
+(cherry picked from commit bf8dbfda7968df072e703d8742d6f53d733af71e)
+Signed-off-by: Matthew Brost <matthew.brost@intel.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 5f5aaabebc9c94e870ee18a811bf06c80d7ff52f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/xe/xe_migrate.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/xe/xe_migrate.c b/drivers/gpu/drm/xe/xe_migrate.c
+index 2297a20e7caa6..269de94da8e6b 100644
+--- a/drivers/gpu/drm/xe/xe_migrate.c
++++ b/drivers/gpu/drm/xe/xe_migrate.c
+@@ -2037,8 +2037,16 @@ xe_migrate_update_pgtables(struct xe_migrate *m,
+  */
+ void xe_migrate_wait(struct xe_migrate *m)
+ {
+-	if (m->fence)
+-		dma_fence_wait(m->fence, false);
++	struct dma_fence *fence;
++
++	mutex_lock(&m->job_mutex);
++	fence = dma_fence_get(m->fence);
++	mutex_unlock(&m->job_mutex);
++
++	if (fence) {
++		dma_fence_wait(fence, false);
++		dma_fence_put(fence);
++	}
+ }
+ 
+ static u32 pte_update_cmd_size(u64 size)
+-- 
+2.47.3
+

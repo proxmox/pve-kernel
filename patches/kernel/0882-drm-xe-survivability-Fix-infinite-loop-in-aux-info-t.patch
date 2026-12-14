@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sk Anirban <sk.anirban@intel.com>
+Date: Wed, 25 Nov 2026 15:02:53 +0530
+Subject: [PATCH] drm/xe/survivability: Fix infinite loop in aux info traversal
+
+[ Upstream commit 8e9468fa3a42c7d123889097290a7259f09841fe ]
+
+AUX info register traversal can loop indefinitely when a register
+points back to itself. Avoid revisiting registers by reading each
+register once and collecting the entries that contain data.
+
+Fixes: 5e940312a2ac ("drm/xe: Add functions and sysfs for boot survivability")
+Signed-off-by: Sk Anirban <sk.anirban@intel.com>
+Reviewed-by: Riana Tauro <riana.tauro@intel.com>
+Link: https://patch.msgid.link/20261125093252.4188423-2-sk.anirban@intel.com
+Signed-off-by: Riana Tauro <riana.tauro@intel.com>
+(cherry picked from commit 0ef08c0750b3a2c67848c2af1b837b7ba9f449d0)
+Signed-off-by: Matthew Brost <matthew.brost@intel.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit eba5598aa07d1f49a0f0e89090cce8befcfababb)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/xe/xe_survivability_mode.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/xe/xe_survivability_mode.c b/drivers/gpu/drm/xe/xe_survivability_mode.c
+index db64cac39c944..caf7177775dbe 100644
+--- a/drivers/gpu/drm/xe/xe_survivability_mode.c
++++ b/drivers/gpu/drm/xe/xe_survivability_mode.c
+@@ -155,11 +155,9 @@ static void populate_survivability_info(struct xe_device *xe)
+ 			set_survivability_info(mmio, info, POSTCODE_TRACE_OVERFLOW);
+ 	}
+ 
+-	/* Traverse the linked list of aux info registers */
++	/* Read all aux info registers */
+ 	if (reg_value & AUXINFO_SUPPORT) {
+-		for (id = REG_FIELD_GET(AUXINFO_REG_OFFSET, reg_value);
+-		     id >= AUX_INFO0 && id < MAX_SCRATCH_REG;
+-		     id =  REG_FIELD_GET(AUXINFO_HISTORY_OFFSET, info[id]))
++		for (id = AUX_INFO0; id < MAX_SCRATCH_REG; id++)
+ 			set_survivability_info(mmio, info, id);
+ 	}
+ }
+-- 
+2.47.3
+

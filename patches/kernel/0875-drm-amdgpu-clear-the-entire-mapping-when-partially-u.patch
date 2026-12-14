@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thadeu Lima de Souza Cascardo <cascardo@igalia.com>
+Date: Thu, 3 Dec 2026 18:03:30 -0300
+Subject: [PATCH] drm/amdgpu: clear the entire mapping when partially unmapping
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+commit 8b899b15cb3f210f476e044760f0208f3182f9a5 upstream.
+
+When we partially clear a BO mapping, we only add the partially unmapped
+region to the freed list. That will update the page table to clear that
+mapping and leave the other endpoints mapped.
+
+However, we move the endpoints to the invalids list. When later closing
+that BO, it will simply free the mapping and not clear the GPU page
+tables.
+
+Drop the optimization and clear the entire mapping from the page tables.
+As the endpoints are already in the invalids list, when that BO mapping
+needs to be accessed, the page tables will be updated.
+
+Though that may clear, then write page table entries and even lead to
+new page table allocations in certain situations, those would already
+happen in the clear path.
+
+When measuring a given workload, it was noticed an extra allocation in
+less than 10% of the cases, but no noticeable extra latency. In any
+case, correctness is more important and this fixes the scenario
+described.
+
+Fixes: 387f49e54672 ("drm/amdgpu: fix clear_all and replace handling in the VM (v2)")
+Reviewed-by: Christian König <christian.koenig@amd.com>
+Signed-off-by: Thadeu Lima de Souza Cascardo <cascardo@igalia.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 3940c19c6371c54a2a503431a4ad736c75cc56ac)
+Cc: stable@vger.kernel.org
+Signed-off-by: Thadeu Lima de Souza Cascardo <cascardo@igalia.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit adc929d0ab81dc9122b2744d96969c799aa5c164)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c | 6 ------
+ 1 file changed, 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
+index b3c6558af7f42..0a894ac8cc0ea 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
+@@ -2099,12 +2099,6 @@ int amdgpu_vm_bo_clear_mappings(struct amdgpu_device *adev,
+ 	list_for_each_entry_safe(tmp, next, &removed, list) {
+ 		amdgpu_vm_it_remove(tmp, &vm->va);
+ 		list_del(&tmp->list);
+-
+-		if (tmp->start < saddr)
+-		    tmp->start = saddr;
+-		if (tmp->last > eaddr)
+-		    tmp->last = eaddr;
+-
+ 		tmp->bo_va = NULL;
+ 		list_add(&tmp->list, &vm->freed);
+ 		trace_amdgpu_vm_bo_unmap(NULL, tmp);
+-- 
+2.47.3
+
