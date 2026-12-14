@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bin Luo <luob87709@gmail.com>
+Date: Thu, 26 Nov 2026 13:16:24 +0800
+Subject: [PATCH] nvmet-fc: put queue ref after FCP IOD cleanup
+
+[ Upstream commit 6d92304f976ec23a7bfcefd505f0993ab5056ef8 ]
+
+In nvmet_fc_free_fcp_iod(), the completing IO's queue lookup reference
+is dropped before locking queue->qlock, checking queue->pending_cmd_list,
+returning or reusing the embedded fod, and queuing defer_work on
+queue->work_q.
+
+Because nvmet_req_complete() releases the nvme_sq percpu reference as
+soon as queue_response() submits the asynchronous LLDD fcp_op() for
+READDATA or RSP, association teardown in nvmet_fc_delete_target_queue()
+can drop the queue owner reference before the LLDD completion reaches
+nvmet_fc_free_fcp_iod(). In that case, dropping the completing IO's
+reference early frees the queue (and its embedded fod array) before the
+subsequent queue->qlock and list accesses, causing a use-after-free.
+
+Move nvmet_fc_tgt_q_put(queue) to the end of nvmet_fc_free_fcp_iod() so
+both the fod-return and deferred-IO reuse paths finish all queue and fod
+accesses before dropping the completing IO's queue reference. On the
+deferred-IO reuse path, the deferred request's own lookup reference
+taken in nvmet_fc_rcv_fcp_req() remains with the recycled fod.
+
+Fixes: 619c62dcc62b ("nvmet-fc: correct ref counting error when deferred rcv used")
+Signed-off-by: Bin Luo <luob87709@gmail.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit d395c4765bdc8c017bcdca16d8e04fa893ce2c67)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/fc.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/nvme/target/fc.c b/drivers/nvme/target/fc.c
+index ee8e2c748feb6..cf3903d3f27df 100644
+--- a/drivers/nvme/target/fc.c
++++ b/drivers/nvme/target/fc.c
+@@ -738,16 +738,13 @@ nvmet_fc_free_fcp_iod(struct nvmet_fc_tgt_queue *queue,
+ 
+ 	tgtport->ops->fcp_req_release(&tgtport->fc_target_port, fcpreq);
+ 
+-	/* release the queue lookup reference on the completed IO */
+-	nvmet_fc_tgt_q_put(queue);
+-
+ 	spin_lock_irqsave(&queue->qlock, flags);
+ 	deferfcp = list_first_entry_or_null(&queue->pending_cmd_list,
+ 				struct nvmet_fc_defer_fcp_req, req_list);
+ 	if (!deferfcp) {
+ 		list_add_tail(&fod->fcp_list, &fod->queue->fod_list);
+ 		spin_unlock_irqrestore(&queue->qlock, flags);
+-		return;
++		goto out_put_queue;
+ 	}
+ 
+ 	/* Re-use the fod for the next pending cmd that was deferred */
+@@ -774,11 +771,14 @@ nvmet_fc_free_fcp_iod(struct nvmet_fc_tgt_queue *queue,
+ 	tgtport->ops->defer_rcv(&tgtport->fc_target_port, fcpreq);
+ 
+ 	/*
+-	 * Leave the queue lookup get reference taken when
+-	 * fod was originally allocated.
++	 * Leave the queue lookup reference taken when the deferred IO was
++	 * received for the recycled fod.
+ 	 */
+-
+ 	queue_work(queue->work_q, &fod->defer_work);
++
++out_put_queue:
++	/* release the queue lookup reference on the completed IO */
++	nvmet_fc_tgt_q_put(queue);
+ }
+ 
+ static struct nvmet_fc_tgt_queue *
+-- 
+2.47.3
+

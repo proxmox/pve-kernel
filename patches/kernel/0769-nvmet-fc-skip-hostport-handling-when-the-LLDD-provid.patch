@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guixin Liu <kanie@linux.alibaba.com>
+Date: Fri, 20 Nov 2026 16:05:40 +0800
+Subject: [PATCH] nvmet-fc: skip hostport handling when the LLDD provides no
+ hosthandle
+
+commit e1aad0f1130a4057dff78f392f31d934c8b3bbad upstream.
+
+nvmet_fc_alloc_hostport() returns NULL when the LLDD does not implement
+the hosthandle abstraction, but the association lifetime code assumes
+an association always has a hostport:
+
+  - nvmet_fc_xmt_disconnect_assoc() reads assoc->hostport->invalid
+  - nvmet_fc_target_assoc_free() drops the hostport reference
+    unconditionally
+  - nvmet_fc_invalidate_host() compares assoc->hostport->hosthandle
+    while scanning the association list
+
+The first and the third dereference were introduced by removing the
+NULL checks on the assumption that an association always has a
+hostport, and the second by inlining nvmet_fc_free_hostport(), which
+dropped the pointer check of the inlined helper.  A Create Association
+failure on such a transport then crashes the target.
+
+Restore the checks: skip the Disconnect Association exchange, skip the
+hostport reference drop (there is no reference to balance, the
+association never took one), and skip hosthandle matching in the
+invalidation scan.
+
+Fixes: 50b474e1faff5 ("nvmet-fc: remove null hostport pointer check")
+Fixes: 88517565b5929 ("nvmet-fc: inline nvmet_fc_free_hostport")
+Cc: stable@vger.kernel.org
+Signed-off-by: Guixin Liu <kanie@linux.alibaba.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Reviewed-by: Hannes Reinecke <hare@kernel.org>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit caa87153793c6f48a7683f2bfb5275c44798f678)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/fc.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/nvme/target/fc.c b/drivers/nvme/target/fc.c
+index 9313cae521cd1..ee8e2c748feb6 100644
+--- a/drivers/nvme/target/fc.c
++++ b/drivers/nvme/target/fc.c
+@@ -483,6 +483,8 @@ nvmet_fc_xmt_disconnect_assoc(struct nvmet_fc_tgt_assoc *assoc)
+ 	 * message is normal. Otherwise, send unless the hostport has
+ 	 * already been invalidated by the lldd.
+ 	 */
++	if (!assoc->hostport)
++		return;
+ 	if (!tgtport->ops->ls_req || assoc->hostport->invalid)
+ 		return;
+ 
+@@ -1186,7 +1188,8 @@ nvmet_fc_target_assoc_free(struct kref *ref)
+ 	/* Send Disconnect now that all i/o has completed */
+ 	nvmet_fc_xmt_disconnect_assoc(assoc);
+ 
+-	nvmet_fc_hostport_put(assoc->hostport);
++	if (assoc->hostport)
++		nvmet_fc_hostport_put(assoc->hostport);
+ 	spin_lock_irqsave(&tgtport->lock, flags);
+ 	oldls = assoc->rcv_disconn;
+ 	spin_unlock_irqrestore(&tgtport->lock, flags);
+@@ -1536,7 +1539,8 @@ nvmet_fc_invalidate_host(struct nvmet_fc_target_port *target_port,
+ 	spin_lock_irqsave(&tgtport->lock, flags);
+ 	list_for_each_entry_safe(assoc, next,
+ 				&tgtport->assoc_list, a_list) {
+-		if (assoc->hostport->hosthandle != hosthandle)
++		if (!assoc->hostport ||
++		    assoc->hostport->hosthandle != hosthandle)
+ 			continue;
+ 		if (!nvmet_fc_tgt_a_get(assoc))
+ 			continue;
+-- 
+2.47.3
+

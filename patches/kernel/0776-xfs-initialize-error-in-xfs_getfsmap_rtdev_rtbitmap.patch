@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ian Rogers <irogers@google.com>
+Date: Thu, 19 Nov 2026 09:04:49 -0800
+Subject: [PATCH] xfs: initialize error in xfs_getfsmap_rtdev_rtbitmap()
+
+[ Upstream commit c43e28d4f2d2000777478a5b87946bba65c3dfdd ]
+
+When xfs_getfsmap_rtdev_rtbitmap() was converted to iterate over realtime
+groups with xfs_rtgroup_next_range(), 'error' was left uninitialized. If a
+continuation or range-bounded FS_IOC_GETFSMAP query has start_rgno >
+end_rgno (for example when keys[0].fmr_physical + keys[0].fmr_length lies
+in a higher realtime group than keys[1].fmr_physical while both remain
+below eofs), the while loop executes zero iterations and returns the
+uninitialized stack variable 'error' directly to userspace as the ioctl()
+return value.
+
+Initialize 'error' to 0, matching xfs_getfsmap_rtdev_rmapbt().
+
+Found via an x86_64 LLVM=1 (Clang 21.1.8) allyesconfig audit with
+-Wconditional-uninitialized enabled; fix and changelog drafted with an AI
+coding assistant. Build-tested with LLVM=1 W=1 and
+-Wconditional-uninitialized; not runtime-tested on a live XFS realtime
+filesystem.
+
+Fixes: e3088ae2dcae ("xfs: move RT bitmap and summary information to the rtgroup")
+Signed-off-by: Ian Rogers <irogers@google.com>
+Reviewed-by: Eric Sandeen <sandeen@redhat.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Carlos Maiolino <cem@kernel.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit b1c789d54ee6dbc4705d226a47cb13d2501d51ec)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/xfs/xfs_fsmap.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/xfs/xfs_fsmap.c b/fs/xfs/xfs_fsmap.c
+index 7c79fbe0a74c0..8bb31fa90f4a5 100644
+--- a/fs/xfs/xfs_fsmap.c
++++ b/fs/xfs/xfs_fsmap.c
+@@ -760,7 +760,7 @@ xfs_getfsmap_rtdev_rtbitmap(
+ 	xfs_rgnumber_t			start_rgno, end_rgno;
+ 	struct xfs_rtgroup		*rtg = NULL;
+ 	uint64_t			eofs;
+-	int				error;
++	int				error = 0;
+ 
+ 	eofs = XFS_FSB_TO_BB(mp, mp->m_sb.sb_rblocks);
+ 	if (keys[0].fmr_physical >= eofs)
+-- 
+2.47.3
+

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Sandeen <sandeen@redhat.com>
+Date: Tue, 24 Nov 2026 15:39:06 -0600
+Subject: [PATCH] xfs: pass proper leaf argument from
+ xfs_rtrefcountbt_broot_realloc()
+
+[ Upstream commit ba7d05f4078051e9b68a08c213eefae0edbc8a0a ]
+
+xfs_rtrefcountbt_maxrecs() takes a third boolean "leaf" argument, but
+the caller in xfs_rtrefcountbt_broot_realloc() passes level directly,
+rather than "level == 0" as is done correctly in
+xfs_rtrefcountbt_get_minrecs and xfs_rtrefcountbt_get_maxrecs.
+
+Fix that.
+
+Fixes: f0415af60f48 ("xfs: wire up a new metafile type for the realtime refcount")
+Signed-off-by: Eric Sandeen <sandeen@redhat.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Carlos Maiolino <cem@kernel.org>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit f67ca4412a9a525474f5b865f7045e789f621c8e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/xfs/libxfs/xfs_rtrefcount_btree.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/fs/xfs/libxfs/xfs_rtrefcount_btree.c b/fs/xfs/libxfs/xfs_rtrefcount_btree.c
+index c005f335f4d7b..4099a2e89bb78 100644
+--- a/fs/xfs/libxfs/xfs_rtrefcount_btree.c
++++ b/fs/xfs/libxfs/xfs_rtrefcount_btree.c
+@@ -332,7 +332,8 @@ xfs_rtrefcountbt_broot_realloc(
+ 		 * realloc it and possibly move the node block pointers because
+ 		 * those are not butted up against the btree block header.
+ 		 */
+-		old_numrecs = xfs_rtrefcountbt_maxrecs(mp, old_size, level);
++		old_numrecs = xfs_rtrefcountbt_maxrecs(mp, old_size,
++					level == 0);
+ 		broot = xfs_broot_realloc(ifp, new_size);
+ 		if (level > 0)
+ 			xfs_rtrefcountbt_move_ptrs(mp, broot, old_size,
+-- 
+2.47.3
+

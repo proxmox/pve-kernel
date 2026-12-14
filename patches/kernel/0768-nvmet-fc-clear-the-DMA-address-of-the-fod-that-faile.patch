@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guixin Liu <kanie@linux.alibaba.com>
+Date: Tue, 1 Dec 2026 19:53:44 +0800
+Subject: [PATCH] nvmet-fc: clear the DMA address of the fod that failed
+ mapping
+
+commit 735f59e7de3499858d434c92a941a95dfc16dba4 upstream.
+
+When fc_dma_map_single() fails for one fod, nvmet_fc_prep_fcp_iodlist()
+unmaps the preceding entries and clears their rspdma, but leaves the
+DMA error value in the failing fod itself. The queue is still set up,
+and nvmet_fc_destroy_fcp_iodlist() walks the whole fod array, so the
+non-zero error value passes the "if (fod->rspdma)" check and is handed
+to dma_unmap_single().
+
+Clear rspdma on the failing fod as well.
+
+Fixes: c53432030d86 ("nvme-fabrics: Add target support for FC transport")
+Cc: stable@vger.kernel.org
+Signed-off-by: Guixin Liu <kanie@linux.alibaba.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Keith Busch <kbusch@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 2ad8eb45755ad5618273e2bf6ab3bc88d9edce5a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvme/target/fc.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/nvme/target/fc.c b/drivers/nvme/target/fc.c
+index daa5fecf8c844..9313cae521cd1 100644
+--- a/drivers/nvme/target/fc.c
++++ b/drivers/nvme/target/fc.c
+@@ -635,6 +635,7 @@ nvmet_fc_prep_fcp_iodlist(struct nvmet_fc_tgtport *tgtport,
+ 		fod->rspdma = fc_dma_map_single(tgtport->dev, &fod->rspiubuf,
+ 					sizeof(fod->rspiubuf), DMA_TO_DEVICE);
+ 		if (fc_dma_mapping_error(tgtport->dev, fod->rspdma)) {
++			fod->rspdma = 0;
+ 			list_del(&fod->fcp_list);
+ 			for (fod--, i--; i >= 0; fod--, i--) {
+ 				fc_dma_unmap_single(tgtport->dev, fod->rspdma,
+-- 
+2.47.3
+

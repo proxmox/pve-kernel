@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Niklas Cassel <cassel@kernel.org>
+Date: Thu, 26 Nov 2026 15:24:07 +0100
+Subject: [PATCH] ata: libata-core: Disable LPM on ADATA SU650 with firmware
+ XD0R3C0F
+
+commit eca06bf5923526338291ef62501b359596d2ac9d upstream.
+
+ADATA SU650 SSDs with firmware XD0R3C0F drop off the bus with NCQ command
+timeouts when LPM is enabled. Disable LPM for this firmware only, as the
+SU650 has shipped with several different controllers.
+
+Reported-by: Mohammad Harsij Sani <mohammadsaniac@gmail.com>
+Closes: https://lore.kernel.org/linux-ide/CACeOiPg=3_wY40upkFVkWQvJouomoTF6Ro+eL_DimkunYVSUFQ@mail.gmail.com/
+Cc: stable@vger.kernel.org
+Tested-by: Mohammad Harsij Sani <mohammadsaniac@gmail.com>
+Link: https://lore.kernel.org/r/20261126142406.2753290-2-cassel@kernel.org
+Signed-off-by: Niklas Cassel <cassel@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 7429b7fb31bb95aa2b7dc9a398b213ba14c62b8c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/ata/libata-core.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/ata/libata-core.c b/drivers/ata/libata-core.c
+index 2a5ee45319e33..f35e269751c5a 100644
+--- a/drivers/ata/libata-core.c
++++ b/drivers/ata/libata-core.c
+@@ -4223,6 +4223,7 @@ static const struct ata_dev_quirks_entry __ata_dev_quirks[] = {
+ 						ATA_QUIRK_FIRMWARE_WARN },
+ 
+ 	/* ADATA devices with LPM issues. */
++	{ "ADATA SU650",	"XD0R3C0F",	ATA_QUIRK_NOLPM },
+ 	{ "ADATA SU680",	NULL,		ATA_QUIRK_NOLPM },
+ 
+ 	/* Seagate disks with LPM issues */
+-- 
+2.47.3
+
