@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?J=C3=A9r=C3=A9my=20Jean?= <Jeremy.Jean@oss.cyber.gouv.fr>
+Date: Wed, 11 Nov 2026 23:18:53 +0000
+Subject: [PATCH] xfrm: fix selector matching for IPv6 atomic fragments
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+commit f0c21f107b22100840b176b244a54b21bdba8aa9 upstream.
+
+IPv6 atomic fragments contain a complete packet, but XFRM leaves the
+port, ICMPv6 and GRE selector fields unset. Plaintext can then miss a
+matching policy.
+
+Have ipv6_find_hdr() mark non-atomic Fragment headers. Restore the fields
+only when every Fragment header is atomic. Use its offset when the
+transport header is before skb->data. Read with skb_header_pointer() so
+decoding does not pull or reallocate the skb.
+
+Fixes: 7e3a42a12c4b ("xfrm6: handling fragment")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jérémy Jean <Jeremy.Jean@oss.cyber.gouv.fr>
+Signed-off-by: Steffen Klassert <steffen.klassert@secunet.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 2edc83ea3f0cbf910ca4b0f584485c76facb7486)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/net/ipv6.h      |  1 +
+ net/ipv6/exthdrs_core.c | 25 +++++++++++++------------
+ net/xfrm/xfrm_policy.c  | 19 ++++++++++++++++++-
+ 3 files changed, 32 insertions(+), 13 deletions(-)
+
+diff --git a/include/net/ipv6.h b/include/net/ipv6.h
+index fb8c2382592c5..c297958318e27 100644
+--- a/include/net/ipv6.h
++++ b/include/net/ipv6.h
+@@ -1088,6 +1088,7 @@ enum {
+ 	IP6_FH_F_FRAG		= (1 << 0),
+ 	IP6_FH_F_AUTH		= (1 << 1),
+ 	IP6_FH_F_SKIP_RH	= (1 << 2),
++	IP6_FH_F_NON_ATOMIC	= (1 << 3),
+ };
+ 
+ /* find specified header and get offset to it */
+diff --git a/net/ipv6/exthdrs_core.c b/net/ipv6/exthdrs_core.c
+index 764c694fb417a..bf4253426c732 100644
+--- a/net/ipv6/exthdrs_core.c
++++ b/net/ipv6/exthdrs_core.c
+@@ -184,7 +184,8 @@ EXPORT_SYMBOL_GPL(ipv6_find_tlv);
+  * isn't NULL.
+  *
+  * if flags is not NULL and it's a fragment, then the frag flag
+- * IP6_FH_F_FRAG will be set. If it's an AH header, the
++ * IP6_FH_F_FRAG will be set. IP6_FH_F_NON_ATOMIC will be set for a
++ * non-atomic Fragment header. If it's an AH header, the
+  * IP6_FH_F_AUTH flag is set and target < 0, then this function will
+  * stop at the AH header. If IP6_FH_F_SKIP_RH flag was passed, then this
+  * function will skip all those routing headers, where segements_left was 0.
+@@ -192,23 +193,20 @@ EXPORT_SYMBOL_GPL(ipv6_find_tlv);
+ int ipv6_find_hdr(const struct sk_buff *skb, unsigned int *offset,
+ 		  int target, unsigned short *fragoff, int *flags)
+ {
+-	unsigned int start = skb_network_offset(skb) + sizeof(struct ipv6hdr);
+-	u8 nexthdr = ipv6_hdr(skb)->nexthdr;
++	unsigned int start = *offset ?: skb_network_offset(skb);
++	struct ipv6hdr _ip6, *ip6;
+ 	int exthdr_cnt = 0;
++	u8 nexthdr;
+ 	bool found;
+ 
+ 	if (fragoff)
+ 		*fragoff = 0;
+ 
+-	if (*offset) {
+-		struct ipv6hdr _ip6, *ip6;
+-
+-		ip6 = skb_header_pointer(skb, *offset, sizeof(_ip6), &_ip6);
+-		if (!ip6 || (ip6->version != 6))
+-			return -EBADMSG;
+-		start = *offset + sizeof(struct ipv6hdr);
+-		nexthdr = ip6->nexthdr;
+-	}
++	ip6 = skb_header_pointer(skb, start, sizeof(_ip6), &_ip6);
++	if (!ip6 || (*offset && ip6->version != 6))
++		return -EBADMSG;
++	nexthdr = ip6->nexthdr;
++	start += sizeof(struct ipv6hdr);
+ 
+ 	do {
+ 		struct ipv6_opt_hdr _hdr, *hp;
+@@ -255,6 +253,9 @@ int ipv6_find_hdr(const struct sk_buff *skb, unsigned int *offset,
+ 			if (!fp)
+ 				return -EBADMSG;
+ 
++			if (flags && (*fp & htons(IP6_OFFSET | IP6_MF)))
++				*flags |= IP6_FH_F_NON_ATOMIC;
++
+ 			_frag_off = ntohs(*fp) & ~0x7;
+ 			if (_frag_off) {
+ 				if (target < 0 &&
+diff --git a/net/xfrm/xfrm_policy.c b/net/xfrm/xfrm_policy.c
+index 267ecb2ed3f57..d26a66372fc28 100644
+--- a/net/xfrm/xfrm_policy.c
++++ b/net/xfrm/xfrm_policy.c
+@@ -3524,9 +3524,26 @@ int __xfrm_decode_session(struct net *net, struct sk_buff *skb, struct flowi *fl
+ 		decode_session4(&flkeys, fl, reverse);
+ 		break;
+ #if IS_ENABLED(CONFIG_IPV6)
+-	case AF_INET6:
++	case AF_INET6: {
++		unsigned int offset = 0;
++		int thoff = flkeys.control.thoff;
++		int fh_flags = 0;
++
++		if ((flkeys.control.flags & FLOW_DIS_IS_FRAGMENT) &&
++		    ipv6_find_hdr(skb, &offset, -1, NULL, &fh_flags) >= 0 &&
++		    (fh_flags & IP6_FH_F_FRAG) &&
++		    !(fh_flags & IP6_FH_F_NON_ATOMIC)) {
++			if (offset > U16_MAX)
++				thoff = (int)offset;
++			flkeys.control.flags &= ~FLOW_DIS_IS_FRAGMENT;
++			flkeys.ports.ports = skb_flow_get_ports(skb,
++								thoff,
++								flkeys.basic.ip_proto,
++								NULL, 0);
++		}
+ 		decode_session6(&flkeys, fl, reverse);
+ 		break;
++	}
+ #endif
+ 	default:
+ 		return -EAFNOSUPPORT;
+-- 
+2.47.3
+
