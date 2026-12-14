@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: chenglong ma <longpareto@gmail.com>
+Date: Wed, 2 Dec 2026 09:14:16 +0800
+Subject: [PATCH] vduse: reject imports backed by VDUSE domain files
+
+vduse_domain_set_map() rejects the target domain's own file by comparing
+file pointers. Sashiko pointed out that once VDUSE domain mappings can
+be imported through vhost-vdpa, this check would allow one domain to
+take a reference to another domain's file. Two domains could then keep
+each other's files alive.
+
+All VDUSE domain files use the same file operations. Compare the file
+operations at import time to reject any VDUSE domain file before taking
+a reference.
+
+Link: https://lore.kernel.org/r/sashiko-outbox-234880@kernel.org
+Signed-off-by: chenglong ma <longpareto@gmail.com>
+Acked-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Message-ID: <8c051ac47f91aa3c6583ab306b9b48f39c4a75d2.1796141756.git.longpareto@gmail.com>
+(cherry picked from commit cf7ce6432cb0c48d3c86c3bf017ce4757674a38f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/vdpa/vdpa_user/iova_domain.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/vdpa/vdpa_user/iova_domain.c b/drivers/vdpa/vdpa_user/iova_domain.c
+index 28a977248a0d3..9955d66d9e835 100644
+--- a/drivers/vdpa/vdpa_user/iova_domain.c
++++ b/drivers/vdpa/vdpa_user/iova_domain.c
+@@ -76,7 +76,7 @@ int vduse_domain_set_map(struct vduse_iova_domain *domain,
+ 	for (map = vhost_iotlb_itree_first(iotlb, start, last); map;
+ 	     map = vhost_iotlb_itree_next(map, start, last)) {
+ 		map_file = (struct vdpa_map_file *)map->opaque;
+-		if (!map_file || map_file->file == domain->file) {
++		if (!map_file || map_file->file->f_op == domain->file->f_op) {
+ 			ret = -EINVAL;
+ 			goto err;
+ 		}
+-- 
+2.47.3
+

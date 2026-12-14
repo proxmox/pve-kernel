@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuho Choi <oss.patchbox@gmail.com>
+Date: Thu, 3 Dec 2026 05:07:44 +0000
+Subject: [PATCH] nvdimm: virtio_pmem: reset the device if
+ nvdimm_bus_register() fails
+
+init_vq() enables the request queue on the device. If
+nvdimm_bus_register() then fails, probe deletes the queue without
+resetting the device, so the queue stays enabled and the next probe of
+the device fails in setup_vq() with -ENOENT. Reset the device before
+deleting the queue, as the later error path and remove() do.
+
+Fixes: 6e84200c0a29 ("virtio-pmem: Add virtio pmem driver")
+Signed-off-by: Yuho Choi <oss.patchbox@gmail.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Message-ID: <20261203050747.1683432-2-oss.patchbox@gmail.com>
+(cherry picked from commit 4d74498026f88e542cee8d8f95d6dacd8815e03c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/nvdimm/virtio_pmem.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/nvdimm/virtio_pmem.c b/drivers/nvdimm/virtio_pmem.c
+index 9cf822a6c0c38..ea582b7c6e4cb 100644
+--- a/drivers/nvdimm/virtio_pmem.c
++++ b/drivers/nvdimm/virtio_pmem.c
+@@ -101,6 +101,7 @@ static int virtio_pmem_probe(struct virtio_device *vdev)
+ 	if (!vpmem->nvdimm_bus) {
+ 		dev_err(&vdev->dev, "failed to register device with nvdimm_bus\n");
+ 		err = -ENXIO;
++		virtio_reset_device(vdev);
+ 		goto out_vq;
+ 	}
+ 
+-- 
+2.47.3
+

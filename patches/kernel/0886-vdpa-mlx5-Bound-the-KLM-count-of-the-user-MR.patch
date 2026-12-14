@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladimir Petrzhikovskii <vladimir@dfb.sh>
+Date: Fri, 20 Nov 2026 14:23:44 +0100
+Subject: [PATCH] vdpa/mlx5: Bound the KLM count of the user MR
+
+create_user_mr() builds one indirect MKey that covers the whole vhost
+IOTLB. It fills each gap between two mappings with null KLMs, one per
+GiB, and never checks the total number of KLMs against the device
+limit, MLX5_CAP_GEN(log_max_klm_list_size).
+
+With a virtio-IOMMU the guest chooses the IOVAs: the VMM (QEMU)
+forwards each map the guest makes to the vhost-vDPA device. If the
+guest maps one page at IOVA 0 and one at IOVA 2^58, the driver needs
+more than 2^28 KLMs. create_indirect_key() computes the buffer size in
+an int, which overflows: the driver allocates 336 bytes, and
+fill_indir() then writes 16 bytes per KLM, 4 GiB in total, far past
+the end of the buffer.
+
+For a huge gap the count is also wrong: the number of null KLMs of one
+gap does not fit in the int that holds it, and rounding the gap up to
+whole GiB wraps.
+
+Refuse a map that needs more KLMs than the device supports, or more
+than fit in a CREATE_MKEY command, before any key is created. A normal
+guest is unaffected: memory at 0-3 GiB and 4-68 GiB needs 68 KLMs.
+
+Found by an LLM code review agent auditing vhost-vDPA backends. We have
+no mlx5 hardware, so the fix is untested on it.
+
+Fixes: 94abbccdf291 ("vdpa/mlx5: Add shared memory registration code")
+Cc: stable@vger.kernel.org
+Co-developed-by: Nikolai Kalinin <nikolai@kalinidze.me>
+Signed-off-by: Nikolai Kalinin <nikolai@kalinidze.me>
+Signed-off-by: Vladimir Petrzhikovskii <vladimir@dfb.sh>
+Reviewed-by: Dragos Tatulea <dtatulea@nvidia.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Message-ID: <20261120-b4-mlx5-klm-v2-1-5b37ace483ff@dfb.sh>
+(cherry picked from commit 8ce544de43bf4fe732a9d45f1fbc98ef77b3a34a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/vdpa/mlx5/core/mlx5_vdpa.h |  2 +-
+ drivers/vdpa/mlx5/core/mr.c        | 23 ++++++++++++++++++++---
+ 2 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/vdpa/mlx5/core/mlx5_vdpa.h b/drivers/vdpa/mlx5/core/mlx5_vdpa.h
+index 42f2f44b383c7..1d84824ca4295 100644
+--- a/drivers/vdpa/mlx5/core/mlx5_vdpa.h
++++ b/drivers/vdpa/mlx5/core/mlx5_vdpa.h
+@@ -32,7 +32,7 @@ struct mlx5_vdpa_mr {
+ 	/* list of direct MRs descendants of this indirect mr */
+ 	struct list_head head;
+ 	unsigned long num_directs;
+-	unsigned long num_klms;
++	u64 num_klms;
+ 
+ 	struct vhost_iotlb *iotlb;
+ 
+diff --git a/drivers/vdpa/mlx5/core/mr.c b/drivers/vdpa/mlx5/core/mr.c
+index e0df5412b71cb..ede6d01d5ae6a 100644
+--- a/drivers/vdpa/mlx5/core/mr.c
++++ b/drivers/vdpa/mlx5/core/mr.c
+@@ -206,6 +206,15 @@ static int klm_byte_size(int nklms)
+ 	return 16 * ALIGN(nklms, 4);
+ }
+ 
++#define MLX5_VDPA_MAX_KLMS_INLEN \
++	ALIGN_DOWN((INT_MAX - MLX5_ST_SZ_BYTES(create_mkey_in)) / 16, 4)
++
++static u64 max_klms(struct mlx5_vdpa_dev *mvdev)
++{
++	return min_t(u64, BIT_ULL(MLX5_CAP_GEN(mvdev->mdev, log_max_klm_list_size)),
++		     MLX5_VDPA_MAX_KLMS_INLEN);
++}
++
+ #define MLX5_VDPA_MTT_ALIGN 16
+ 
+ static int create_direct_keys(struct mlx5_vdpa_dev *mvdev, struct mlx5_vdpa_mr *mr)
+@@ -502,6 +511,7 @@ static int create_user_mr(struct mlx5_vdpa_dev *mvdev,
+ {
+ 	struct mlx5_vdpa_direct_mr *dmr;
+ 	struct mlx5_vdpa_direct_mr *n;
++	u64 klm_limit = max_klms(mvdev);
+ 	struct vhost_iotlb_map *map;
+ 	u32 pperm = U16_MAX;
+ 	u64 last = U64_MAX;
+@@ -509,7 +519,7 @@ static int create_user_mr(struct mlx5_vdpa_dev *mvdev,
+ 	u64 pe = U64_MAX;
+ 	u64 start = 0;
+ 	int err = 0;
+-	int nnuls;
++	u64 nnuls;
+ 
+ 	INIT_LIST_HEAD(&mr->head);
+ 	for (map = vhost_iotlb_itree_first(iotlb, start, last); map;
+@@ -523,8 +533,8 @@ static int create_user_mr(struct mlx5_vdpa_dev *mvdev,
+ 					/* We have a hole in the map. Check how
+ 					 * many null keys are required to fill it.
+ 					 */
+-					nnuls = MLX5_DIV_ROUND_UP_POW2(map->start - pe,
+-								       LOG_MAX_KLM_SIZE);
++					nnuls = DIV_ROUND_UP_POW2(map->start - pe,
++								  MAX_KLM_SIZE);
+ 					mr->num_klms += nnuls;
+ 				}
+ 				err = add_direct_chain(mvdev, mr, ps, pe - ps, pperm, iotlb);
+@@ -540,6 +550,13 @@ static int create_user_mr(struct mlx5_vdpa_dev *mvdev,
+ 	if (err)
+ 		goto err_chain;
+ 
++	if (mr->num_klms > klm_limit) {
++		mlx5_vdpa_warn(mvdev, "map needs %llu KLMs, limit is %llu\n",
++			       mr->num_klms, klm_limit);
++		err = -E2BIG;
++		goto err_chain;
++	}
++
+ 	err = create_direct_keys(mvdev, mr);
+ 	if (err)
+ 		goto err_chain;
+-- 
+2.47.3
+
