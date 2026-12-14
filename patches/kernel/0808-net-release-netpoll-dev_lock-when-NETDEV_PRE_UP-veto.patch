@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SeungJong Ha <engineer.jjhama@gmail.com>
+Date: Wed, 18 Nov 2026 15:27:44 +0900
+Subject: [PATCH] net: release netpoll dev_lock when NETDEV_PRE_UP vetoes an
+ open
+
+commit a233b32f1a124a0b878071aa75f3f85a6f1bccde upstream.
+
+When netpoll is attached to a device, __dev_open() takes
+npinfo->dev_lock through netpoll_poll_disable() before calling the
+NETDEV_PRE_UP notifiers, but returns without releasing it when a
+notifier vetoes the open. The next attempt to open the device then
+sleeps in down() with RTNL held, and every other RTNL user blocks
+behind it.
+
+For example, with netconsole on a wireless interface, cfg80211 vetoes
+the open while the wiphy is rfkill-blocked. Release the lock on that
+path, as the ndo_open() error path does.
+
+Found by an AI coding assistant reviewing __dev_open(). Reproduced in
+QEMU on an unmodified net tree with mac80211_hwsim built in and
+netconsole bound to wlan0:
+
+  ip link set wlan0 down
+  echo 1 > /sys/class/ieee80211/phy0/rfkill0/soft
+  ip link set wlan0 up    # fails: RF-kill
+  echo 0 > /sys/class/ieee80211/phy0/rfkill0/soft
+  ip link set wlan0 up    # hangs in D state:
+    down
+    __dev_open
+    __dev_change_flags
+    netif_change_flags
+    do_setlink
+
+With this patch the last command succeeds. Selftests were not run.
+
+Fixes: ca99ca14c95a ("netpoll: protect napi_poll and poll_controller during dev_[open|close]")
+Cc: stable@vger.kernel.org
+Signed-off-by: SeungJong Ha <engineer.jjhama@gmail.com>
+Link: https://patch.msgid.link/20261118-netpoll-preup-veto-v1-1-7d3fdf101d3a@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 1394487359043ba751ebe1da385dbf7f0b9693d1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/dev.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/net/core/dev.c b/net/core/dev.c
+index 642154618a517..8aa126ea5be20 100644
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -1710,8 +1710,10 @@ static int __dev_open(struct net_device *dev, struct netlink_ext_ack *extack)
+ 
+ 	ret = call_netdevice_notifiers_extack(NETDEV_PRE_UP, dev, extack);
+ 	ret = notifier_to_errno(ret);
+-	if (ret)
++	if (ret) {
++		netpoll_poll_enable(dev);
+ 		return ret;
++	}
+ 
+ 	set_bit(__LINK_STATE_START, &dev->state);
+ 
+-- 
+2.47.3
+

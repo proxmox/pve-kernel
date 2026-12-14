@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rishikesh Jethwani <rjethwani@purestorage.com>
+Date: Mon, 16 Nov 2026 12:01:08 -0700
+Subject: [PATCH] kcm: reject TLS on attached TCP sockets
+
+commit 746dbdc5fa60f29bab06c08f2126f3ae7ee92506 upstream.
+
+Neither kcm_attach() nor tls_init() rejects the other, so KCM and kTLS RX
+can be stacked on the same TCP socket in either order. This breaks in
+several ways:
+
+- KCM calls read_sock() from its receive callback in atomic context.
+  With kTLS RX this reaches tls_sw_read_sock(), which can sleep.
+- Before tls_sw_read_sock() existed, read_sock was tcp_read_sock(), so
+  KCM consumed raw ciphertext from the receive queue that TLS parses.
+- Both install socket callbacks. kcm_unattach() restores the pre-KCM
+  sk_data_ready over tls_data_ready, so TLS RX stops getting notified.
+
+The sleep in atomic context was reproduced on an unmodified kernel with
+CONFIG_DEBUG_ATOMIC_SLEEP.
+
+Reject sockets with a ULP in kcm_attach(), and make tls_init() fail while
+KCM is attached. A tcp_sock boolean, present when CONFIG_AF_KCM is
+enabled, tracks attachment. It is set and cleared under the transport
+socket lock.
+
+Also switch the transport check to sk_is_tcp(). The family and protocol
+checks alone also accept raw IPPROTO_TCP sockets, which have no tcp_sock.
+
+Validated with KASAN and lockdep: connected IPv4/IPv6 raw sockets, both
+attach orders, detach, and concurrent installation.
+
+Backports without commit 8cc3aef0cb198 ("tcp: Do not allow buggy
+transitions between ehash and lhash2.") must also prevent attached
+sockets from becoming listeners after disconnect.
+
+Fixes: c46234ebb4d1 ("tls: RX path for ktls")
+Cc: <stable@vger.kernel.org> # needs 8cc3aef0cb198 or equivalent, see above
+Link: https://lore.kernel.org/netdev/3108e934-ec00-458b-8720-450554b35b55@linux.dev/
+Signed-off-by: Rishikesh Jethwani <rjethwani@purestorage.com>
+Link: https://patch.msgid.link/20261116190111.3317976-1-rjethwani@purestorage.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 514c58485703117b31d31e6d98cbcb33100ec848)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ Documentation/networking/kcm.rst |  3 +++
+ include/linux/tcp.h              |  3 +++
+ include/net/tcp.h                |  9 +++++++++
+ net/kcm/kcmsock.c                | 16 +++++++++++++---
+ net/tls/tls_main.c               |  3 +++
+ 5 files changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/Documentation/networking/kcm.rst b/Documentation/networking/kcm.rst
+index 71f44d0beaa36..07778f29211c4 100644
+--- a/Documentation/networking/kcm.rst
++++ b/Documentation/networking/kcm.rst
+@@ -167,6 +167,9 @@ The kcm_attach structure contains:
+   - fd: file descriptor for TCP socket being attached
+   - bpf_prog_fd: file descriptor for compiled BPF program downloaded
+ 
++The transport socket must be a TCP stream socket with no TCP ULP installed.
++TLS cannot be enabled on a transport socket while it is attached to KCM.
++
+ Unattach transport sockets
+ --------------------------
+ 
+diff --git a/include/linux/tcp.h b/include/linux/tcp.h
+index ef61ebdf2e062..194442aca3fcf 100644
+--- a/include/linux/tcp.h
++++ b/include/linux/tcp.h
+@@ -502,6 +502,9 @@ struct tcp_sock {
+ #if IS_ENABLED(CONFIG_MPTCP)
+ 	bool	is_mptcp;
+ #endif
++#if IS_ENABLED(CONFIG_AF_KCM)
++	bool	kcm_attached;
++#endif
+ #if IS_ENABLED(CONFIG_SMC)
+ 	bool	syn_smc;	/* SYN includes SMC */
+ 	bool	(*smc_hs_congested)(const struct sock *sk);
+diff --git a/include/net/tcp.h b/include/net/tcp.h
+index 9866b7b148391..b491cccd5357c 100644
+--- a/include/net/tcp.h
++++ b/include/net/tcp.h
+@@ -2817,6 +2817,15 @@ void tcp_cleanup_ulp(struct sock *sk);
+ void tcp_update_ulp(struct sock *sk, struct proto *p,
+ 		    void (*write_space)(struct sock *sk));
+ 
++static inline bool tcp_kcm_attached(const struct sock *sk)
++{
++#if IS_ENABLED(CONFIG_AF_KCM)
++	return tcp_sk(sk)->kcm_attached;
++#else
++	return false;
++#endif
++}
++
+ #define MODULE_ALIAS_TCP_ULP(name)				\
+ 	MODULE_INFO(alias, name);		\
+ 	MODULE_INFO(alias, "tcp-ulp-" name)
+diff --git a/net/kcm/kcmsock.c b/net/kcm/kcmsock.c
+index 9d65623dcd0e3..7743afbe5a2db 100644
+--- a/net/kcm/kcmsock.c
++++ b/net/kcm/kcmsock.c
+@@ -29,6 +29,7 @@
+ #include <net/kcm.h>
+ #include <net/netns/generic.h>
+ #include <net/sock.h>
++#include <net/tcp.h>
+ #include <uapi/linux/kcm.h>
+ #include <trace/events/sock.h>
+ 
+@@ -1261,9 +1262,10 @@ static int kcm_attach(struct socket *sock, struct socket *csock,
+ 
+ 	lock_sock(csk);
+ 
+-	/* Only allow TCP sockets to be attached for now */
+-	if ((csk->sk_family != AF_INET && csk->sk_family != AF_INET6) ||
+-	    csk->sk_protocol != IPPROTO_TCP) {
++	/* Only allow TCP sockets to be attached for now. A raw socket
++	 * created with IPPROTO_TCP has that sk_protocol but no icsk.
++	 */
++	if (!sk_is_tcp(csk)) {
+ 		err = -EOPNOTSUPP;
+ 		goto out;
+ 	}
+@@ -1274,6 +1276,12 @@ static int kcm_attach(struct socket *sock, struct socket *csock,
+ 		goto out;
+ 	}
+ 
++	/* KCM and ULPs cannot share the receive path and socket callbacks. */
++	if (inet_csk_has_ulp(csk)) {
++		err = -EOPNOTSUPP;
++		goto out;
++	}
++
+ 	psock = kmem_cache_zalloc(kcm_psockp, GFP_KERNEL);
+ 	if (!psock) {
+ 		err = -ENOMEM;
+@@ -1307,6 +1315,7 @@ static int kcm_attach(struct socket *sock, struct socket *csock,
+ 	psock->save_write_space = csk->sk_write_space;
+ 	psock->save_state_change = csk->sk_state_change;
+ 	csk->sk_user_data = psock;
++	tcp_sk(csk)->kcm_attached = true;
+ 	WRITE_ONCE(csk->sk_data_ready, psock_data_ready);
+ 	WRITE_ONCE(csk->sk_write_space, psock_write_space);
+ 	csk->sk_state_change = psock_state_change;
+@@ -1388,6 +1397,7 @@ static void kcm_unattach(struct kcm_psock *psock)
+ 	WRITE_ONCE(csk->sk_write_space, psock->save_write_space);
+ 	csk->sk_state_change = psock->save_state_change;
+ 	strp_stop(&psock->strp);
++	tcp_sk(csk)->kcm_attached = false;
+ 
+ 	if (WARN_ON(psock->rx_kcm)) {
+ 		write_unlock_bh(&csk->sk_callback_lock);
+diff --git a/net/tls/tls_main.c b/net/tls/tls_main.c
+index e85c8a0449936..38919ed868a02 100644
+--- a/net/tls/tls_main.c
++++ b/net/tls/tls_main.c
+@@ -1075,6 +1075,9 @@ static int tls_init(struct sock *sk)
+ 	if (sk->sk_state != TCP_ESTABLISHED)
+ 		return -ENOTCONN;
+ 
++	if (tcp_kcm_attached(sk))
++		return -EBUSY;
++
+ 	/* allocate tls context */
+ 	write_lock_bh(&sk->sk_callback_lock);
+ 	ctx = tls_ctx_create(sk);
+-- 
+2.47.3
+

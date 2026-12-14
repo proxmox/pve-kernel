@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hyunjung Ko <hj351016@gmail.com>
+Date: Tue, 17 Nov 2026 18:21:57 +0900
+Subject: [PATCH] l2tp: reject short IPv6 address attributes
+
+commit 3bf0ed5695638db7e57b0d42768754bf29c3bb4c upstream.
+
+L2TP_ATTR_IP6_SADDR and L2TP_ATTR_IP6_DADDR are NLA_BINARY with .len set
+to sizeof(struct in6_addr), which only bounds the attribute from above.
+l2tp_tunnel_sock_create() then copies a full in6_addr out of each one,
+so a shorter attribute makes it read past the payload. If the attribute
+is the last one in the message this picks up whatever lies behind the
+skb tail (stale heap data unless init_on_alloc is set), which ends up
+in the socket address and can be read back with L2TP_CMD_TUNNEL_GET.
+
+The commands are GENL_UNS_ADMIN_PERM, so this is reachable from a user
+namespace.
+
+Require the exact length.
+
+Fixes: f9bac8df908d ("l2tp: netlink api for l2tpv3 ipv6 unmanaged tunnels")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hyunjung Ko <hj351016@gmail.com>
+Reviewed-by: Hangbin Liu <liuhangbin@kylinos.cn>
+Link: https://patch.msgid.link/20261117092157.85513-1-hj351016@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 8a948940b22b2404c52155287e311fc4c3c0c008)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/l2tp/l2tp_netlink.c | 10 ++--------
+ 1 file changed, 2 insertions(+), 8 deletions(-)
+
+diff --git a/net/l2tp/l2tp_netlink.c b/net/l2tp/l2tp_netlink.c
+index a9221c7360b70..fdd9dc14fb6c7 100644
+--- a/net/l2tp/l2tp_netlink.c
++++ b/net/l2tp/l2tp_netlink.c
+@@ -907,14 +907,8 @@ static const struct nla_policy l2tp_nl_policy[L2TP_ATTR_MAX + 1] = {
+ 	[L2TP_ATTR_MTU]			= { .type = NLA_U16, },
+ 	[L2TP_ATTR_MRU]			= { .type = NLA_U16, },
+ 	[L2TP_ATTR_STATS]		= { .type = NLA_NESTED, },
+-	[L2TP_ATTR_IP6_SADDR] = {
+-		.type = NLA_BINARY,
+-		.len = sizeof(struct in6_addr),
+-	},
+-	[L2TP_ATTR_IP6_DADDR] = {
+-		.type = NLA_BINARY,
+-		.len = sizeof(struct in6_addr),
+-	},
++	[L2TP_ATTR_IP6_SADDR] = NLA_POLICY_EXACT_LEN(sizeof(struct in6_addr)),
++	[L2TP_ATTR_IP6_DADDR] = NLA_POLICY_EXACT_LEN(sizeof(struct in6_addr)),
+ 	[L2TP_ATTR_IFNAME] = {
+ 		.type = NLA_NUL_STRING,
+ 		.len = IFNAMSIZ - 1,
+-- 
+2.47.3
+

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kyuwon Cho <kyuwoncho18@gmail.com>
+Date: Tue, 24 Nov 2026 22:32:26 +0900
+Subject: [PATCH] ipv6: anycast: delete the anycast route under idev->lock
+
+[ Upstream commit b5275fd42e751f96bd6a233e97af9d3f037311d0 ]
+
+IPV6_LEAVE_ANYCAST no longer holds RTNL, so a join of the same address
+can run between the two halves of its last leave. __ipv6_dev_ac_dec()
+unlinks the aca from idev->ac_list under idev->lock but deletes its
+anycast route only after dropping the lock. A join in that window finds
+no aca and creates a new one, and its ip6_ins_rt() fails with -EEXIST
+because the old route is still in the table. __ipv6_dev_ac_inc()
+ignores that error, the leave then deletes the old route, and the
+address stays joined without an anycast route in the local table.
+
+Delete the route before dropping idev->lock.
+
+Fixes: f7fdf13bf103 ("ipv6: anycast: Don't hold RTNL for IPV6_LEAVE_ANYCAST and IPV6_ADDRFORM.")
+Signed-off-by: Kyuwon Cho <kyuwoncho18@gmail.com>
+Reviewed-by: Ido Schimmel <idosch@nvidia.com>
+Link: https://patch.msgid.link/179552107133.1345245.9532670970901182620@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit d1dedd6e40c399a0941756276317288c9fd9db55)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/anycast.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/net/ipv6/anycast.c b/net/ipv6/anycast.c
+index be6dac8a8566a..d66d0154ac3a8 100644
+--- a/net/ipv6/anycast.c
++++ b/net/ipv6/anycast.c
+@@ -415,12 +415,11 @@ int __ipv6_dev_ac_dec(struct inet6_dev *idev, const struct in6_addr *addr)
+ 		rcu_assign_pointer(prev_aca->aca_next, aca->aca_next);
+ 	else
+ 		rcu_assign_pointer(idev->ac_list, aca->aca_next);
++	ip6_del_rt(dev_net(idev->dev), aca->aca_rt, false);
+ 	write_unlock_bh(&idev->lock);
+ 	ipv6_del_acaddr_hash(aca);
+ 	addrconf_leave_solict(idev, &aca->aca_addr);
+ 
+-	ip6_del_rt(dev_net(idev->dev), aca->aca_rt, false);
+-
+ 	inet6_ifacaddr_notify(idev->dev, aca, RTM_DELANYCAST);
+ 
+ 	aca_put(aca);
+-- 
+2.47.3
+

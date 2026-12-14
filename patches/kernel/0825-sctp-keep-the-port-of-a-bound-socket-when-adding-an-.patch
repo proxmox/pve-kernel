@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kyuwon Cho <kyuwoncho18@gmail.com>
+Date: Wed, 25 Nov 2026 22:49:00 +0900
+Subject: [PATCH] sctp: keep the port of a bound socket when adding an address
+ fails
+
+[ Upstream commit a0c304e6db0f8e54831369725c305808e385e91e ]
+
+Since commit 29b99f54a8e6 ("sctp: destroy bucket if failed to bind
+addr"), sctp_do_bind() releases the port when sctp_add_bind_addr()
+fails. sctp_bindx_add() also calls it for each extra address of a
+socket that is already bound, and possibly listening. There
+sctp_get_port_local() takes no new reference, but the failure path
+still calls sctp_put_port(), which unhashes the port and clears
+bind_hash and inet_num while the socket keeps its other addresses and
+stays listening. listen(0) then writes through the NULL bind_hash, and
+accept() of a pending association oopses in sctp_clone_sock():
+
+  KASAN: null-ptr-deref in range [0x0000000000000000-0x0000000000000007]
+  RIP: 0010:sctp_inet_listen (net/sctp/socket.c:8723)
+  Call Trace:
+   __sys_listen (net/socket.c:2016)
+   __x64_sys_listen (net/socket.c:2021)
+   do_syscall_64 (arch/x86/entry/syscall_64.c:61)
+
+Release the port only when this call took it, that is, when the socket
+had no bind_hash before.
+
+Fixes: 29b99f54a8e6 ("sctp: destroy bucket if failed to bind addr")
+Signed-off-by: Kyuwon Cho <kyuwoncho18@gmail.com>
+Acked-by: Xin Long <lucien.xin@gmail.com>
+Link: https://patch.msgid.link/179560159232.2963157.3418291084812904092@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 9fe5fa0cedb104b8beb85c2fd1385efa38694beb)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/sctp/socket.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/net/sctp/socket.c b/net/sctp/socket.c
+index bc68af88e2710..519063833aac8 100644
+--- a/net/sctp/socket.c
++++ b/net/sctp/socket.c
+@@ -420,6 +420,7 @@ static int sctp_do_bind(struct sock *sk, union sctp_addr *addr, int len)
+ 	struct sctp_bind_addr *bp = &ep->base.bind_addr;
+ 	struct sctp_af *af;
+ 	unsigned short snum;
++	bool bound;
+ 	int ret = 0;
+ 
+ 	/* Common sockaddr verification. */
+@@ -467,6 +468,7 @@ static int sctp_do_bind(struct sock *sk, union sctp_addr *addr, int len)
+ 	 * The function sctp_get_port_local() does duplicate address
+ 	 * detection.
+ 	 */
++	bound = sp->bind_hash;
+ 	addr->v4.sin_port = htons(snum);
+ 	if (sctp_get_port_local(sk, addr))
+ 		return -EADDRINUSE;
+@@ -484,7 +486,8 @@ static int sctp_do_bind(struct sock *sk, union sctp_addr *addr, int len)
+ 				 SCTP_ADDR_SRC, GFP_ATOMIC);
+ 
+ 	if (ret) {
+-		sctp_put_port(sk);
++		if (!bound)
++			sctp_put_port(sk);
+ 		return ret;
+ 	}
+ 	/* Copy back into socket for getsockname() use. */
+-- 
+2.47.3
+

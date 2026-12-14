@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Magnus Karlsson <magnus.karlsson@intel.com>
+Date: Tue, 24 Nov 2026 14:48:08 +0100
+Subject: [PATCH] xsk: parse Tx batches in packet units for all shared-UMEM
+ pools
+
+[ Upstream commit 0d546d385c3045e9b76a3b62e490cb8e0a755baf ]
+
+Zero-copy drivers that use xsk_tx_peek_release_desc_batch() are meant to
+receive only complete packets of at most xdp_zc_max_segs descriptors.
+Single-socket pools and shared-UMEM pools with XDP_UMEM_SG_FLAG get this
+from xskq_cons_read_desc_batch(), which also drains invalid and
+oversized packets. Shared-UMEM pools without XDP_UMEM_SG_FLAG still use
+xsk_tx_peek_release_fallback(), which peeks one descriptor at a time,
+on the assumption that such pools never carry multi-buffer packets.
+
+That assumption does not hold. Descriptor validation accepts
+XDP_PKT_CONTD whether or not the UMEM has XDP_UMEM_SG_FLAG, so
+descriptors from such a pool can form multi-buffer packets, as they
+already do on a single-socket pool. The fallback then hands the driver
+a batch that can end in the middle of a packet, packets longer than
+xdp_zc_max_segs, and, as xsk_tx_peek_desc() moves on to another socket
+when the per-socket budget runs out, descriptors of another socket in
+the middle of a packet. On ice, a packet with more than eight data
+descriptors triggers a malicious driver detection event.
+
+Use xsk_tx_peek_release_shared_desc_batch() for all shared-UMEM pools,
+so that they are parsed like a single non-SG socket, and remove the now
+unused fallback.
+
+Implemented a test for this in xskxceiver that opens two sockets in
+shared_umem mode and from one socket sends a packet with too many
+fragments in between two single-fragment packets. Without this patch,
+the NIC resets, but with it the two single-fragment packets are
+received and the test passes.
+
+Fixes: d5581966040f ("xsk: support ZC Tx multi-buffer in batch API")
+Signed-off-by: Magnus Karlsson <magnus.karlsson@intel.com>
+Acked-by: Maciej Fijalkowski <maciej.fijalkowski@intel.com>
+Link: https://patch.msgid.link/20261124134808.1103307-1-magnus.karlsson@intel.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 4002c277c7806d98603d9bb76a3ef0fd3a485c1a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/xdp/xsk.c | 17 -----------------
+ 1 file changed, 17 deletions(-)
+
+diff --git a/net/xdp/xsk.c b/net/xdp/xsk.c
+index 6099bcd508803..5685acc4c467d 100644
+--- a/net/xdp/xsk.c
++++ b/net/xdp/xsk.c
+@@ -534,18 +534,6 @@ bool xsk_tx_peek_desc(struct xsk_buff_pool *pool, struct xdp_desc *desc)
+ }
+ EXPORT_SYMBOL(xsk_tx_peek_desc);
+ 
+-static u32 xsk_tx_peek_release_fallback(struct xsk_buff_pool *pool, u32 max_entries)
+-{
+-	struct xdp_desc *descs = pool->tx_descs;
+-	u32 nb_pkts = 0;
+-
+-	while (nb_pkts < max_entries && xsk_tx_peek_desc(pool, &descs[nb_pkts]))
+-		nb_pkts++;
+-
+-	xsk_tx_release(pool);
+-	return nb_pkts;
+-}
+-
+ static void xsk_tx_commit_batch(struct xsk_buff_pool *pool,
+ 				struct xsk_tx_batch *batch)
+ {
+@@ -693,11 +681,6 @@ u32 xsk_tx_peek_release_desc_batch(struct xsk_buff_pool *pool, u32 nb_pkts)
+ 
+ 	umem_shared = !list_is_singular(&pool->xsk_tx_list);
+ 
+-	if (umem_shared && !(pool->umem->flags & XDP_UMEM_SG_FLAG)) {
+-		rcu_read_unlock();
+-		return xsk_tx_peek_release_fallback(pool, nb_pkts);
+-	}
+-
+ 	/* This is the backpressure mechanism for the Tx path. Try to
+ 	 * reserve space in the completion queue for all packets, but
+ 	 * if there are fewer slots available, just process that many
+-- 
+2.47.3
+

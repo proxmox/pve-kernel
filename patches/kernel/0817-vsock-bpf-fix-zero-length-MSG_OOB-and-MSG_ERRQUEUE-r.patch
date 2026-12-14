@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jerome Mohm <jrmmhm.kernel@eldare.de>
+Date: Sat, 14 Nov 2026 12:59:14 +0100
+Subject: [PATCH] vsock/bpf: fix zero-length, MSG_OOB and MSG_ERRQUEUE reads
+
+commit a4b5c8d6de914d4a9d78b1f5a30e0e66c031d650 upstream.
+
+On a vsock socket in a sockmap, vsock_bpf_recvmsg() sends zero-length,
+MSG_OOB and MSG_ERRQUEUE reads down the sockmap path whenever the psock
+queue has data or nothing is queued at all. That path copies from the
+psock queue and waits for data, and it handles none of these reads:
+
+ - a zero-length read with data in the psock queue spins with the
+   socket lock held, and the delivery worker blocks on that lock;
+ - MSG_ERRQUEUE consumes stream bytes from the psock queue, and the
+   zero-length MSG_ERRQUEUE read that MSG_ZEROCOPY users make to collect
+   completions gets -EAGAIN or blocks instead of reading the error
+   queue;
+ - MSG_OOB consumes ordinary stream bytes or waits for data, where a
+   connected native socket returns -EOPNOTSUPP.
+
+Hand these reads to __vsock_recvmsg(), the path of a socket outside a
+sockmap, which does not wait for any of them. They now take one path,
+so the order of the checks no longer matters.
+
+Discovered by an LLM.
+
+Fixes: 634f1a7110b4 ("vsock: support sockmap")
+Suggested-by: Alexei Starovoitov <alexei.starovoitov@gmail.com>
+Cc: stable@vger.kernel.org
+Signed-off-by: Jerome Mohm <jrmmhm.kernel@eldare.de>
+Acked-by: Stefano Garzarella <sgarzare@redhat.com>
+Link: https://patch.msgid.link/20261114-kbh3-1-022-fix-v2-v6-1-96b6029bbffa@eldare.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 1cc8c009586354982eb985a210c37d0577cec526)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/vmw_vsock/vsock_bpf.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/net/vmw_vsock/vsock_bpf.c b/net/vmw_vsock/vsock_bpf.c
+index 73954dcb5a0ed..d6fb1b0fb79b4 100644
+--- a/net/vmw_vsock/vsock_bpf.c
++++ b/net/vmw_vsock/vsock_bpf.c
+@@ -79,6 +79,9 @@ static int vsock_bpf_recvmsg(struct sock *sk, struct msghdr *msg,
+ 	struct vsock_sock *vsk;
+ 	int copied;
+ 
++	if (unlikely(!len || (flags & (MSG_OOB | MSG_ERRQUEUE))))
++		return __vsock_recvmsg(sk, msg, len, flags);
++
+ 	psock = sk_psock_get(sk);
+ 	if (unlikely(!psock))
+ 		return __vsock_recvmsg(sk, msg, len, flags);
+-- 
+2.47.3
+

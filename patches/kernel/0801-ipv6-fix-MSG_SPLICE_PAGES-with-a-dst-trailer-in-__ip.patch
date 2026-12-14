@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kyuwon Cho <kyuwoncho18@gmail.com>
+Date: Sun, 22 Nov 2026 19:24:07 +0900
+Subject: [PATCH] ipv6: fix MSG_SPLICE_PAGES with a dst trailer in
+ __ip6_append_data()
+
+[ Upstream commit fad0d57b12f6979bc0127f0a4f704c6d7177ca78 ]
+
+When __ip6_append_data() starts a new skb for a fragment that is not
+the last one, it adds the dst's trailer_len to datalen. On the paged
+path pagedlen was computed before that, so with an xfrm dst
+
+	copy = datalen - transhdrlen - fraggap - pagedlen;
+
+is trailer_len instead of 0. getfrag() copies those bytes from the
+message iterator, but the MSG_SPLICE_PAGES branch right after it also
+runs when getfrag() succeeds and resets copy to 0, so length is not
+reduced by the bytes just copied. On the next pass the splice branch
+finds copy larger than what is left in the iterator, warns and returns
+-EIO, so sendfile() of a UDPv6 datagram that needs fragmentation over
+an xfrm tunnel fails:
+
+  WARNING: net/ipv6/ip6_output.c:1796 at __ip6_append_data+0x17ed/0x4b70
+  RIP: 0010:__ip6_append_data (net/ipv6/ip6_output.c:1796)
+  Call Trace:
+   <TASK>
+   ip6_make_skb (net/ipv6/ip6_output.c:2097)
+   udpv6_sendmsg (net/ipv6/udp.c:1717)
+   sock_sendmsg (net/socket.c:841)
+   splice_to_socket (fs/splice.c:811)
+   direct_splice_actor (fs/splice.c:863 fs/splice.c:1114)
+   splice_direct_to_actor (fs/splice.c:1023)
+   do_splice_direct (fs/splice.c:1157 fs/splice.c:1183)
+   do_sendfile (fs/read_write.c:1351)
+
+IPv4 is not affected: __ip_append_data() does not add trailer_len to
+datalen.
+
+The branch was added by commit ce650a166335 ("udp6: Fix
+__ip6_append_data()'s handling of MSG_SPLICE_PAGES"), when copy could
+be negative on this path. Since commit 736b380e28d0 ("ipv6: account for
+fraggap on the paged allocation path") a negative copy returns -EINVAL
+before this point, so remove the branch.
+
+Fixes: ce650a166335 ("udp6: Fix __ip6_append_data()'s handling of MSG_SPLICE_PAGES")
+Signed-off-by: Kyuwon Cho <kyuwoncho18@gmail.com>
+Reviewed-by: Ido Schimmel <idosch@nvidia.com>
+Link: https://patch.msgid.link/179534083350.2499182.16621119046570934510@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+(cherry picked from commit 81412fb3620d5df220ef62a2dc5eafe8d4b01291)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/ip6_output.c | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/net/ipv6/ip6_output.c b/net/ipv6/ip6_output.c
+index 0a7a24470f1d9..dd9ff043e805e 100644
+--- a/net/ipv6/ip6_output.c
++++ b/net/ipv6/ip6_output.c
+@@ -1726,8 +1726,6 @@ static int __ip6_append_data(struct sock *sk,
+ 				err = -EFAULT;
+ 				kfree_skb(skb);
+ 				goto error;
+-			} else if (flags & MSG_SPLICE_PAGES) {
+-				copy = 0;
+ 			}
+ 
+ 			offset += copy;
+-- 
+2.47.3
+

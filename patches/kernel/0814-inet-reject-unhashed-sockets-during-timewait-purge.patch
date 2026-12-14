@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wentao Guan <guanwentao@uniontech.com>
+Date: Wed, 25 Nov 2026 10:31:24 +0800
+Subject: [PATCH] inet: reject unhashed sockets during timewait purge
+
+commit 780a1d2de86a923b0dd6fb8e1fdf4ab3fcf7b0ea upstream.
+
+A shared ehash can retain a stale pointer that is recycled as an
+unhashed SYN-cookie request from another dead namespace. The namespace
+recheck alone accepts that request, and
+inet_csk_reqsk_queue_drop_and_put() can then operate on an uninitialized
+timer.
+
+This is the inet_twsk_purge() counterpart of the validation added for
+established lookups. Recheck the nulls node after taking the reference.
+If it is unhashed, drop the reference and restart the purge instead of
+operating on the recycled request.
+
+This was found by review
+commit 4e2b3ef19e0e ("inet: reject unhashed sockets during established lookups")
+
+Fixes: 740ea3c4a0b2 ("tcp: Clean up kernel listener's reqsk in inet_twsk_purge()")
+Cc: stable@vger.kernel.org
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Signed-off-by: Wentao Guan <guanwentao@uniontech.com>
+Link: https://patch.msgid.link/F92442AF3AAD7C83+20261125023123.4185642-2-guanwentao@uniontech.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit e78a9ef5f6ede2445696cbc91ac97f0b21ec4741)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/inet_timewait_sock.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/net/ipv4/inet_timewait_sock.c b/net/ipv4/inet_timewait_sock.c
+index e256c55ce9f29..5601bd03b1382 100644
+--- a/net/ipv4/inet_timewait_sock.c
++++ b/net/ipv4/inet_timewait_sock.c
+@@ -333,7 +333,8 @@ void inet_twsk_purge(struct inet_hashinfo *hashinfo)
+ 			if (unlikely(!refcount_inc_not_zero_acquire(&sk->sk_refcnt)))
+ 				continue;
+ 
+-			if (check_net(sock_net(sk))) {
++			if (unlikely(hlist_nulls_unhashed_lockless(&sk->sk_nulls_node) ||
++				     check_net(sock_net(sk)))) {
+ 				sock_gen_put(sk);
+ 				goto restart;
+ 			}
+-- 
+2.47.3
+

@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhiqi Zhang <zhiqizhangg@gmail.com>
+Date: Wed, 25 Nov 2026 10:27:55 +0800
+Subject: [PATCH] net/sched: dualpi2: refresh head timestamps after trimming
+
+commit ba7511b9196fc722204d174743ba71c6b70cca36 upstream.
+
+Reducing limit or memory_limit in dualpi2_change() removes packets with
+qdisc_dequeue_internal(), bypassing the timestamp refresh performed by
+dequeue_packet(). The cached c_head_ts and l_head_ts can therefore refer
+to a packet that has already been removed. A drained queue keeps a
+nonzero timestamp and reports an increasing delay; a partially trimmed
+queue reports the delay of its old head. These stale delays are also
+used by the PI2 controller.
+
+Refresh both cached timestamps from the internal queue heads after the
+trim loop, while still holding the qdisc tree lock. head_enqueue_time()
+returns zero when the corresponding queue is empty.
+
+I identified the issue and reviewed the fix. OpenAI Codex assisted with
+root-cause analysis, the fix and changelog, and automated validation.
+Local regression checks on arm64 net-tree kernels in QEMU pass three
+controls and fail eight trimming checks before the fix; all 11 pass
+with the fix. The tests use real AF_PACKET traffic in an isolated
+network namespace with HFSC shaping, without fault injection.
+
+Fixes: 8f9516daedd6 ("sched: Add enqueue/dequeue of dualpi2 qdisc")
+Cc: stable@vger.kernel.org
+Signed-off-by: Zhiqi Zhang <zhiqizhangg@gmail.com>
+Link: https://patch.msgid.link/d6273ba14831fb2e63413a0c532ccc716512de78.1795573222.git.zhiqizhangg@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 1ed5efac49967db8796ce288e26d5780569f5e64)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/sched/sch_dualpi2.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/net/sched/sch_dualpi2.c b/net/sched/sch_dualpi2.c
+index e1a98eedee819..40ad8977bb443 100644
+--- a/net/sched/sch_dualpi2.c
++++ b/net/sched/sch_dualpi2.c
+@@ -942,6 +942,8 @@ static int dualpi2_change(struct Qdisc *sch, struct nlattr *opt,
+ 			break;
+ 		}
+ 	}
++	WRITE_ONCE(q->c_head_ts, head_enqueue_time(sch));
++	WRITE_ONCE(q->l_head_ts, head_enqueue_time(q->l_queue));
+ 	qdisc_tree_reduce_backlog(sch, old_qlen - qdisc_qlen(sch),
+ 				  old_backlog - sch->qstats.backlog);
+ 
+-- 
+2.47.3
+

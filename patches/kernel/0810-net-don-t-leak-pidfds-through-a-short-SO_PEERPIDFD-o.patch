@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Brauner <brauner@kernel.org>
+Date: Tue, 8 Dec 2026 13:38:14 -0500
+Subject: [PATCH] net: don't leak pidfds through a short SO_PEERPIDFD optlen
+
+[ Upstream commit fa827805a62967723f5a962da1849c627f8ad509 ]
+
+sk_getsockopt_peerpidfd() caps the caller's optlen at sizeof(int) but
+never checks that it is at least that large. sk_getsockopt() only
+rejects a negative optlen. So with an optlen of 0 to 3 we still
+allocate a pidfd via pidfd_prepare(), copy zero to three bytes of the
+fd number to userspace, write the short optlen back and then
+fd_install() the pidfd anyway.
+
+getsockopt() reports success but the caller only got part of the fd
+number or none of it at all. It has no sane way to find out which fd it
+has to close and the pidfd stays in its file descriptor table until the
+process exits. Calling it in a loop fills up the table.
+
+scm_pidfd_recv() deals with the same problem for SCM_PIDFD. Since
+put_cmsg() doesn't fail on truncation it checks the size of the control
+buffer itself and sets MSG_CTRUNC before it allocates a pidfd.
+
+There's no point in handing out part of a file descriptor number. So
+fail with EINVAL if optlen is smaller than sizeof(int) before we
+prepare a pidfd. Since commit e10899b2a098 ("net: add
+SO_PEERPIDFD_THREAD to get a thread-specific pidfd") SO_PEERPIDFD and
+SO_PEERPIDFD_THREAD share the helper and the latter inherited the bug,
+so this fixes both.
+
+Fixes: 7b26952a91cf ("net: core: add getsockopt SO_PEERPIDFD")
+Cc: stable@vger.kernel.org
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-205984@kernel.org
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+Reviewed-by: Alexander Mikhalitsyn <alex@amutable.com>
+Reviewed-by: Kuniyuki Iwashima <kuniyu@google.com>
+Link: https://patch.msgid.link/20261117-work-net-peerpidfd_short_optlen-v1-1-a93f56288501@kernel.org
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+[ sashal: Applied the length check directly in the SO_PEERPIDFD case of sk_getsockopt() because the shared helper is absent. ]
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 469250b885e910ec68a4fee61680a26e7c8b4af7)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/core/sock.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/net/core/sock.c b/net/core/sock.c
+index 5fb7ddec529c3..5ff749d3c2996 100644
+--- a/net/core/sock.c
++++ b/net/core/sock.c
+@@ -1912,8 +1912,10 @@ int sk_getsockopt(struct sock *sk, int level, int optname,
+ 		unsigned int flags = 0;
+ 		int pidfd;
+ 
+-		if (len > sizeof(pidfd))
+-			len = sizeof(pidfd);
++		/* Userspace can't close a pidfd whose number it didn't get. */
++		if (len < sizeof(pidfd))
++			return -EINVAL;
++		len = sizeof(pidfd);
+ 
+ 		spin_lock(&sk->sk_peer_lock);
+ 		peer_pid = get_pid(sk->sk_peer_pid);
+-- 
+2.47.3
+
