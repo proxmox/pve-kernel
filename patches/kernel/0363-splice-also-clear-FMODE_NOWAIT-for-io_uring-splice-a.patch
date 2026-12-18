@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hungyu Lin <dennylin0707@gmail.com>
+Date: Wed, 9 Dec 2026 22:46:00 +0000
+Subject: [PATCH] splice: also clear FMODE_NOWAIT for io_uring splice and
+ sendfile
+
+Splice holds the pipe lock around I/O, so commit 0f99fc513ddd ("splice:
+clear FMODE_NOWAIT on file if splice/vmsplice is used") clears
+FMODE_NOWAIT on a pipe that splice uses. It does this with
+pipe_clear_nowait() in __do_splice(), which only splice(2) goes through.
+
+do_splice() is also used by io_uring for IORING_OP_SPLICE, and
+sendfile() to a pipe calls splice_file_to_pipe() directly, so neither
+clears the flag. If either one blocks with the pipe locked, e.g. on a
+socket, preadv2() or pwritev2() with RWF_NOWAIT on that pipe sleeps on
+the pipe lock instead of failing with -EOPNOTSUPP as it does after
+splice(2).
+
+Move the pipe_clear_nowait() calls from __do_splice() to do_splice(), so
+they're done for io_uring as well, and clear the flag on the output pipe
+in do_sendfile().
+
+Fixes: afed6271f5b0 ("pipe: set FMODE_NOWAIT on pipes")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hungyu Lin <dennylin0707@gmail.com>
+Link: https://patch.msgid.link/20261209224600.4033-1-dennylin0707@gmail.com
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit af992e15b9c0696f8faf51e1dd5e6b3ee186de6a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/internal.h   |  1 +
+ fs/read_write.c |  1 +
+ fs/splice.c     | 21 ++++++++++-----------
+ 3 files changed, 12 insertions(+), 11 deletions(-)
+
+diff --git a/fs/internal.h b/fs/internal.h
+index 8c1f6c548dbfd..f36bcd398825a 100644
+--- a/fs/internal.h
++++ b/fs/internal.h
+@@ -265,6 +265,7 @@ int do_statx_fd(int fd, unsigned int flags, unsigned int mask,
+ /*
+  * fs/splice.c:
+  */
++void pipe_clear_nowait(struct file *file);
+ ssize_t splice_file_to_pipe(struct file *in,
+ 			    struct pipe_inode_info *opipe,
+ 			    loff_t *offset,
+diff --git a/fs/read_write.c b/fs/read_write.c
+index 3b313c50e3f79..32068baca3149 100644
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -1374,6 +1374,7 @@ static ssize_t do_sendfile(int out_fd, int in_fd, loff_t *ppos,
+ 		retval = do_splice_direct(fd_file(in), &pos, fd_file(out), &out_pos,
+ 					  count, fl);
+ 	} else {
++		pipe_clear_nowait(fd_file(out));
+ 		if (fd_file(out)->f_flags & O_NONBLOCK)
+ 			fl |= SPLICE_F_NONBLOCK;
+ 
+diff --git a/fs/splice.c b/fs/splice.c
+index b331df9f66d7c..a1fb42518c5c3 100644
+--- a/fs/splice.c
++++ b/fs/splice.c
+@@ -45,7 +45,7 @@
+  * here if set to avoid blocking other users of this pipe if splice is
+  * being done on it.
+  */
+-static noinline void pipe_clear_nowait(struct file *file)
++noinline void pipe_clear_nowait(struct file *file)
+ {
+ 	fmode_t fmode = READ_ONCE(file->f_mode);
+ 
+@@ -1316,6 +1316,11 @@ ssize_t do_splice(struct file *in, loff_t *off_in, struct file *out,
+ 	ipipe = get_pipe_info(in, true);
+ 	opipe = get_pipe_info(out, true);
+ 
++	if (ipipe)
++		pipe_clear_nowait(in);
++	if (opipe)
++		pipe_clear_nowait(out);
++
+ 	if (ipipe && opipe) {
+ 		if (off_in || off_out)
+ 			return -ESPIPE;
+@@ -1410,16 +1415,10 @@ static ssize_t __do_splice(struct file *in, loff_t __user *off_in,
+ 	ipipe = get_pipe_info(in, true);
+ 	opipe = get_pipe_info(out, true);
+ 
+-	if (ipipe) {
+-		if (off_in)
+-			return -ESPIPE;
+-		pipe_clear_nowait(in);
+-	}
+-	if (opipe) {
+-		if (off_out)
+-			return -ESPIPE;
+-		pipe_clear_nowait(out);
+-	}
++	if (ipipe && off_in)
++		return -ESPIPE;
++	if (opipe && off_out)
++		return -ESPIPE;
+ 
+ 	if (off_out) {
+ 		if (copy_from_user(&offset, off_out, sizeof(loff_t)))
+-- 
+2.47.3
+

@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Bacik <josef@bacik.io>
+Date: Wed, 2 Dec 2026 16:45:13 +0000
+Subject: [PATCH] kernfs: deactivate a new node before publishing its id
+
+kernfs_find_and_get_node_by_id() can return a node that is still being
+initialized, although it must fail for one that was never activated.
+
+Commit c25491747b21 ("kernfs: Add KERNFS_REMOVING flags") made it test
+kn->active instead of KERNFS_ACTIVATED. The flag is clear in a zeroed
+node, but an active count of zero reads as active, and
+__kernfs_new_node() only sets KN_DEACTIVATED_BIAS after the node is in
+the idr and has its reference count.
+
+Fix by setting kn->active before the node is added to the idr.
+
+Fixes: c25491747b21 ("kernfs: Add KERNFS_REMOVING flags")
+Signed-off-by: Josef Bacik <josef@bacik.io>
+Link: https://patch.msgid.link/20261202-b4-kernfs-new-node-v1-1-25b4eb0468a2@bacik.io
+Acked-by: Tejun Heo <tj@kernel.org>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 868e8aec9a0658d8f0e466a81bddfdc5ea4aafa0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/kernfs/dir.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/fs/kernfs/dir.c b/fs/kernfs/dir.c
+index 1944b36e7e735..e96dc23d93247 100644
+--- a/fs/kernfs/dir.c
++++ b/fs/kernfs/dir.c
+@@ -658,6 +658,9 @@ static struct kernfs_node *__kernfs_new_node(struct kernfs_root *root,
+ 	if (!kn)
+ 		goto err_out1;
+ 
++	/* must be set before the idr publishes @kn to lookups by id */
++	atomic_set(&kn->active, KN_DEACTIVATED_BIAS);
++
+ 	idr_preload(GFP_KERNEL);
+ 	spin_lock(&root->kernfs_idr_lock);
+ 	ret = idr_alloc_cyclic(&root->ino_idr, kn, 1, 0, GFP_ATOMIC);
+@@ -673,7 +676,6 @@ static struct kernfs_node *__kernfs_new_node(struct kernfs_root *root,
+ 	kn->id = (u64)id_highbits << 32 | ret;
+ 
+ 	atomic_set(&kn->count, 1);
+-	atomic_set(&kn->active, KN_DEACTIVATED_BIAS);
+ 	RB_CLEAR_NODE(&kn->rb);
+ 
+ 	rcu_assign_pointer(kn->name, name);
+-- 
+2.47.3
+

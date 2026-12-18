@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Mon, 14 Dec 2026 09:26:25 -0500
+Subject: [PATCH] iomap: don't report -EINTR from direct I/O to fserror
+
+iomap reports a false I/O error to fanotify if a task is killed during
+direct I/O.
+
+GUP returns -EINTR instead of faulting in a killed task's buffer, and
+iomap_dio_complete() reports that like a real failure.
+
+The fix used here is to add -EINTR to the errors that direct I/O doesn't
+report.
+
+Fixes: a9d573ee88af ("iomap: report file I/O errors to the VFS")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Link: https://patch.msgid.link/20261214091555.2643-1-mason@kernel.org
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 03a9d4a57462b8097e9746eb32ef60ad4ab353a0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/iomap/direct-io.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/fs/iomap/direct-io.c b/fs/iomap/direct-io.c
+index eddf820da5266..a2baf7faaa2ec 100644
+--- a/fs/iomap/direct-io.c
++++ b/fs/iomap/direct-io.c
+@@ -84,8 +84,9 @@ static inline bool should_report_dio_fserror(const struct iomap_dio *dio)
+ 	switch (dio->error) {
+ 	case 0:
+ 	case -EAGAIN:
++	case -EINTR:
+ 	case -ENOTBLK:
+-		/* don't send fsnotify for success or magic retry codes */
++		/* don't send fsnotify for success, signals or retry codes */
+ 		return false;
+ 	default:
+ 		return true;
+-- 
+2.47.3
+

@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amir Goldstein <amir73il@gmail.com>
+Date: Tue, 8 Dec 2026 11:08:06 +0100
+Subject: [PATCH] ovl: compare lower idmaps by their mappings
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With index=on or nfs_export=on, overlayfs fails the mount if two lower
+layers on the same filesystem have different idmaps.  It compares the
+idmap objects, but every mount_setattr(MOUNT_ATTR_IDMAP) call allocates
+a new idmap object, even for the same user namespace.  Container
+runtimes, such as podman with --userns=auto, idmap each lower layer
+with its own mount_setattr() call, using the same user namespace, so
+their mount now fails, although all the layers map the same ids.
+
+Add mnt_idmap_equal(), which compares the uid and gid mappings of two
+idmaps, and use it to compare the lower idmaps.
+
+Fixes: 720f40c05b27 ("ovl: reject different lower idmaps on the same fs")
+Closes: https://github.com/podman-container-tools/podman/issues/30442
+Cc: Jérémy Jean <Jeremy.Jean@oss.cyber.gouv.fr>
+Cc: stable@vger.kernel.org
+Signed-off-by: Amir Goldstein <amir73il@gmail.com>
+Link: https://patch.msgid.link/20261208100808.1221072-2-amir73il@gmail.com
+Reviewed-by: Alexander Mikhalitsyn <alex@amutable.com>
+Reviewed-by: Giuseppe Scrivano <giuseppe@scrivano.org>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 2eaf29389c66ce87d08ddd3e23357e0809235a4f)
+[TL: keep non-const mnt_idmap context in mnt_idmapping.{c,h} for 7.0]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/mnt_idmapping.c            | 37 +++++++++++++++++++++++++++++++++++
+ fs/overlayfs/super.c          |  2 +-
+ include/linux/mnt_idmapping.h |  1 +
+ 3 files changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/fs/mnt_idmapping.c b/fs/mnt_idmapping.c
+index cb61fbdb52e90..63f4a5dd7c77f 100644
+--- a/fs/mnt_idmapping.c
++++ b/fs/mnt_idmapping.c
+@@ -336,6 +336,43 @@ void mnt_idmap_put(struct mnt_idmap *idmap)
+ }
+ EXPORT_SYMBOL_GPL(mnt_idmap_put);
+ 
++static bool uid_gid_map_equal(const struct uid_gid_map *a,
++			      const struct uid_gid_map *b)
++{
++	u32 nr_extents = a->nr_extents;
++
++	if (nr_extents != b->nr_extents)
++		return false;
++	if (nr_extents <= UID_GID_MAP_MAX_BASE_EXTENTS)
++		return !memcmp(a->extent, b->extent,
++			       nr_extents * sizeof(a->extent[0]));
++	return !memcmp(a->forward, b->forward,
++		       nr_extents * sizeof(a->forward[0]));
++}
++
++/**
++ * mnt_idmap_equal - check whether two idmappings map the same ids
++ * @a: the first idmapping
++ * @b: the second idmapping
++ *
++ * Each idmapped mount created by mount_setattr() gets its own copy of the
++ * idmapping, so two mounts idmapped with the same user namespace have
++ * different idmapping objects.  Compare the mappings themselves.
++ *
++ * Return: true if @a and @b map the same ids, false otherwise.
++ */
++bool mnt_idmap_equal(const struct mnt_idmap *a, const struct mnt_idmap *b)
++{
++	if (a == b)
++		return true;
++	/* The nop and invalid idmappings have empty maps */
++	if (!is_valid_mnt_idmap(a) || !is_valid_mnt_idmap(b))
++		return false;
++	return uid_gid_map_equal(&a->uid_map, &b->uid_map) &&
++	       uid_gid_map_equal(&a->gid_map, &b->gid_map);
++}
++EXPORT_SYMBOL_GPL(mnt_idmap_equal);
++
+ int statmount_mnt_idmap(struct mnt_idmap *idmap, struct seq_file *seq, bool uid_map)
+ {
+ 	struct uid_gid_map *map, *map_up;
+diff --git a/fs/overlayfs/super.c b/fs/overlayfs/super.c
+index d5315efc3ca9b..1568652feb260 100644
+--- a/fs/overlayfs/super.c
++++ b/fs/overlayfs/super.c
+@@ -1150,7 +1150,7 @@ static int ovl_get_layers(struct super_block *sb, struct ovl_fs *ofs,
+ 
+ 			if (!fs->lower_idmap) {
+ 				fs->lower_idmap = idmap;
+-			} else if (fs->lower_idmap != idmap) {
++			} else if (!mnt_idmap_equal(fs->lower_idmap, idmap)) {
+ 				pr_err("lower layer '%pd2' conflicts with idmap of another lower layer on the same fs, mount with '-o index=off,nfs_export=off' to override.\n",
+ 				       l->path.dentry);
+ 				iput(trap);
+diff --git a/include/linux/mnt_idmapping.h b/include/linux/mnt_idmapping.h
+index e71a6070a8f8c..47c18f9ace20f 100644
+--- a/include/linux/mnt_idmapping.h
++++ b/include/linux/mnt_idmapping.h
+@@ -123,6 +123,7 @@ int vfsgid_in_group_p(vfsgid_t vfsgid);
+ 
+ struct mnt_idmap *mnt_idmap_get(struct mnt_idmap *idmap);
+ void mnt_idmap_put(struct mnt_idmap *idmap);
++bool mnt_idmap_equal(const struct mnt_idmap *a, const struct mnt_idmap *b);
+ 
+ vfsuid_t make_vfsuid(struct mnt_idmap *idmap,
+ 		     struct user_namespace *fs_userns, kuid_t kuid);
+-- 
+2.47.3
+

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pavee Zheng <pavee.zheng@gmail.com>
+Date: Sat, 12 Dec 2026 23:08:06 +0800
+Subject: [PATCH] writeback: pin bdi in inode_switch_wbs_work_fn() for root wb
+
+Commit 31c1d19ead2c ("writeback: use a per-sb counter to drain inode wb
+switches at umount") replaced flush_workqueue(isw_wq) in
+cgroup_writeback_umount() with a per-sb counter drained via
+cgroup_writeback_unpin(sb).  However, process_inode_switch_wbs() calls
+cgroup_writeback_unpin(sb) before calling wb_put(new_wb), and
+inode_switch_wbs_work_fn() subsequently calls wb_put(new_wb).
+
+For non-root cgwbs, inode_switch_wbs_work_fn() grabs a percpu_ref on
+new_wb via wb_get(new_wb), which pins new_wb->bdi until
+cgwb_release_workfn() drops it.  For the root writeback (&bdi->wb),
+wb->refcnt is unused, so wb_get() and wb_put() do not keep bdi alive
+(while wb_put() still dereferences wb->bdi).  Once
+cgroup_writeback_unpin(sb) wakes umount, generic_shutdown_super() can
+unregister and free bdi via bdi_put(sb->s_bdi) -> release_bdi() ->
+kfree(bdi) before process_inode_switch_wbs() and
+inode_switch_wbs_work_fn() finish accessing &bdi->wb:
+
+  BUG: KASAN: slab-use-after-free in inode_switch_wbs_work_fn+0xf9c/0x1330
+  Read of size 8 at addr ffff00000c632068 by task kworker/0:2/67
+  Workqueue: inode_switch_wbs inode_switch_wbs_work_fn
+  Call trace:
+   __asan_load8
+   inode_switch_wbs_work_fn
+   process_one_work
+  Freed by task 93:
+   kfree
+   release_bdi
+   bdi_put
+   generic_shutdown_super
+   kill_anon_super
+   btrfs_kill_super
+
+In inode_switch_wbs_work_fn(), while list is non-empty every queued
+isw still holds cgroup_writeback_pin(sb) and pinned inodes referencing
+a non-root old_wb, keeping bdi alive. So pin bdi with bdi_get() next to
+wb_get() there and drop it with bdi_put() after wb_put() once all items
+are processed. That keeps the root wb alive as well.
+
+Fixes: e1b849cfa6b6 ("writeback: Avoid contention on wb->list_lock when switching inodes")
+Cc: stable@vger.kernel.org
+Signed-off-by: Pavee Zheng <pavee.zheng@gmail.com>
+Link: https://patch.msgid.link/20261212-writeback-pin-bdi-root-wb-v1-1-7d677ac2f421@gmail.com
+Acked-by: Tejun Heo <tj@kernel.org>
+[brauner: pin the bdi unconditionally as Jan suggested]
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 24f91aae050e10d3744a75bb3c93d357dd54f44e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/fs-writeback.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/fs/fs-writeback.c b/fs/fs-writeback.c
+index 5d82d48933519..dd89c826e5906 100644
+--- a/fs/fs-writeback.c
++++ b/fs/fs-writeback.c
+@@ -590,6 +590,7 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
+ 	struct bdi_writeback *new_wb = container_of(work, struct bdi_writeback,
+ 						    switch_work);
+ 	struct inode_switch_wbs_context *isw, *next_isw;
++	struct backing_dev_info *bdi = new_wb->bdi;
+ 	struct llist_node *list;
+ 
+ 	list = llist_del_all(&new_wb->switch_wbs_ctxs);
+@@ -602,9 +603,12 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
+ 
+ 	/*
+ 	 * Grab our reference to wb so that it cannot get freed under us
+-	 * after we process all the isw items.
++	 * after we process all the isw items. wb_get() is a no-op for the
++	 * root wb, so also grab a reference to the bdi. That keeps the root
++	 * wb alive as well.
+ 	 */
+ 	wb_get(new_wb);
++	bdi_get(bdi);
+ 	/*
+ 	 * In addition to synchronizing among switchers, I_WB_SWITCH
+ 	 * tells the RCU protected stat update paths to grab the i_page
+@@ -617,6 +621,7 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
+ 	llist_for_each_entry_safe(isw, next_isw, list, list)
+ 		process_inode_switch_wbs(new_wb, isw);
+ 	wb_put(new_wb);
++	bdi_put(bdi);
+ }
+ 
+ static bool inode_prepare_wbs_switch(struct inode *inode,
+-- 
+2.47.3
+

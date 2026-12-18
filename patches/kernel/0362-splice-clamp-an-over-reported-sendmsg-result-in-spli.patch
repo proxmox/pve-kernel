@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kyuwon Cho <kyuwon.cho@skku.edu>
+Date: Fri, 4 Dec 2026 01:38:13 +0900
+Subject: [PATCH] splice: clamp an over-reported sendmsg result in
+ splice_to_socket()
+
+splice_to_socket() hands sock_sendmsg() a bvec iterator of len - remain
+bytes from the pipe and then releases pipe buffers for as many bytes as
+sock_sendmsg() reports. A packet socket with a TX ring sends the frames
+of its ring instead of the iterator and returns their size, which can
+be more than it was given. The loop then walks past the buffers it
+handed over and releases an empty pipe buffer:
+
+  KASAN: null-ptr-deref in range [0x0000000000000008-0x000000000000000f]
+  RIP: 0010:splice_to_socket (fs/splice.c:827)
+  Call Trace:
+   do_splice (fs/splice.c:863 fs/splice.c:1304)
+   __do_splice (fs/splice.c:1386)
+   __x64_sys_splice (fs/splice.c:1583 fs/splice.c:1565)
+
+Commit 2d956723e82c ("fs/splice: clamp an over-reported write_iter
+result") does the same for iter_file_splice_write(). Clamp the result
+to the bytes that were passed to sock_sendmsg().
+
+Fixes: 2dc334f1a63a ("splice, net: Use sendmsg(MSG_SPLICE_PAGES) rather than ->sendpage()")
+Cc: stable@vger.kernel.org
+Signed-off-by: Kyuwon Cho <kyuwon.cho@skku.edu>
+Link: https://patch.msgid.link/179607207060.562302.2730435649142138817@skku.edu
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 3b6bee7159cf66ac984c6e357780f2e3d2ff008b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/splice.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/fs/splice.c b/fs/splice.c
+index facf72ca9c5eb..b331df9f66d7c 100644
+--- a/fs/splice.c
++++ b/fs/splice.c
+@@ -887,6 +887,7 @@ ssize_t splice_to_socket(struct pipe_inode_info *pipe, struct file *out,
+ 		ret = sock_sendmsg(sock, &msg);
+ 		if (ret <= 0)
+ 			break;
++		ret = min_t(ssize_t, ret, len - remain);
+ 
+ 		spliced += ret;
+ 		len -= ret;
+-- 
+2.47.3
+

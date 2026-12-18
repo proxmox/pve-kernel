@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Bacik <josef@bacik.io>
+Date: Wed, 2 Dec 2026 16:45:13 +0000
+Subject: [PATCH] kernfs: RCU free a new node that was already in the idr
+
+kernfs_find_and_get_node_by_id() can read a node after the error path of
+__kernfs_new_node() has freed it.
+
+Commit 4207b556e62f ("kernfs: RCU protect kernfs_nodes and avoid
+kernfs_idr_lock in kernfs_find_and_get_node_by_id()") moved the lookup
+from kernfs_idr_lock to RCU and made kernfs_put() wait for a grace
+period. The error path still frees the node right after idr_remove().
+
+Fix by freeing the node with kernfs_free_rcu() there as well.
+
+Fixes: 4207b556e62f ("kernfs: RCU protect kernfs_nodes and avoid kernfs_idr_lock in kernfs_find_and_get_node_by_id()")
+Signed-off-by: Josef Bacik <josef@bacik.io>
+Link: https://patch.msgid.link/20261202-b4-kernfs-new-node-v1-2-25b4eb0468a2@bacik.io
+Acked-by: Tejun Heo <tj@kernel.org>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 2204ee09145af1f787c4182b1fc88cdc8693e007)
+[TL: let kernfs_free_rcu() free kn->iattr and xattrs in 7.0 where
+ err_out4 does not drop parent]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/kernfs/dir.c | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/fs/kernfs/dir.c b/fs/kernfs/dir.c
+index e96dc23d93247..e65b02704cca2 100644
+--- a/fs/kernfs/dir.c
++++ b/fs/kernfs/dir.c
+@@ -697,20 +697,19 @@ static struct kernfs_node *__kernfs_new_node(struct kernfs_root *root,
+ 	if (parent) {
+ 		ret = security_kernfs_init_security(parent, kn);
+ 		if (ret)
+-			goto err_out4;
++			goto err_out3;
+ 	}
+ 
+ 	return kn;
+ 
+- err_out4:
+-	if (kn->iattr) {
+-		simple_xattrs_free(&kn->iattr->xattrs, NULL);
+-		kmem_cache_free(kernfs_iattrs_cache, kn->iattr);
+-	}
+  err_out3:
+ 	spin_lock(&root->kernfs_idr_lock);
+ 	idr_remove(&root->ino_idr, (u32)kernfs_ino(kn));
+ 	spin_unlock(&root->kernfs_idr_lock);
++	/* a lookup by id may still see @kn, this also frees @name and iattr */
++	call_rcu(&kn->rcu, kernfs_free_rcu);
++	return NULL;
++
+  err_out2:
+ 	kmem_cache_free(kernfs_node_cache, kn);
+  err_out1:
+-- 
+2.47.3
+

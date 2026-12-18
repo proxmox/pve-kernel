@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Song Yan <imeoer@gmail.com>
+Date: Sat, 5 Dec 2026 07:14:28 +0800
+Subject: [PATCH] ovl: do not revalidate disconnected real dentries
+
+When looking up a copied-up non-directory file with a lower origin
+after dcache eviction (e.g. drop_caches=2), ovl_lookup() decodes
+trusted.overlay.origin via exportfs_decode_fh() -> d_obtain_alias() and
+stores the resulting disconnected dentry (d_parent == d, d_name == "/")
+in oe->lowerstack[0].dentry.
+
+On the next cached lookup, ovl_revalidate_real() invokes
+d->d_op->d_revalidate(dir, &n.name, d, flags) on that disconnected
+dentry, passing d's own non-directory inode as dir and "/" as name.
+VFS never calls ->d_revalidate() on IS_ROOT() dentries, and on a FUSE
+lowerdir this fails persistently with -ESTALE: since v7.1 (commits
+2396356a945b and 5a6baf204610) the d_obtain_alias() dentry has epoch 0
+while fc->epoch starts at 1, so fuse_dentry_revalidate() returns 0
+immediately; on older kernels fuse_get_dentry() invalidates the entry
+timeout and fuse_dentry_revalidate() sends FUSE_LOOKUP(file_ino, "/"),
+which fails with -ENOTDIR.  Because ovl_revalidate_real() turns 0 into
+-ESTALE without dropping the overlay dentry, subsequent accesses keep
+failing until the overlay dentry is evicted.
+
+Reproducer with a FUSE lowerdir (index=on ensures origin decoding is
+enabled for FUSE's null s_uuid even when redirect_dir/xino are off):
+
+  mount -t overlay ovl \
+    -o lowerdir=lower,upperdir=upper,workdir=work,index=on merged
+  echo copied >> merged/f
+  sync && echo 2 > /proc/sys/vm/drop_caches
+  stat merged/f   # ok
+  cat merged/f    # ESTALE
+
+Check IS_ROOT(d) before fetching the parent in ovl_revalidate_real()
+and return 1, matching VFS behavior.  The upper dentry is still
+revalidated as usual, and a root or disconnected lower origin dentry
+has no parent-child name binding to revalidate.
+
+Fixes: a9d019573e88 ("ovl: lookup non-dir copy-up-origin by file handle")
+Cc: stable@vger.kernel.org
+Signed-off-by: Song Yan <imeoer@gmail.com>
+Link: https://patch.msgid.link/20261205-b4-ovl-disconnected-revalidate-v2-1-29c6dbd484c6@gmail.com
+Reviewed-by: Amir Goldstein <amir73il@gmail.com>
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit c2531939d5b959ece481f2c9f062cf53fe8a59da)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/overlayfs/super.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/fs/overlayfs/super.c b/fs/overlayfs/super.c
+index 5d96d0ec35189..d5315efc3ca9b 100644
+--- a/fs/overlayfs/super.c
++++ b/fs/overlayfs/super.c
+@@ -95,6 +95,10 @@ static int ovl_revalidate_real(struct dentry *d, unsigned int flags, bool weak)
+ 		struct inode *dir;
+ 		struct name_snapshot n;
+ 
++		/* Like the VFS, do not revalidate a root or disconnected dentry */
++		if (IS_ROOT(d))
++			return 1;
++
+ 		if (flags & LOOKUP_RCU) {
+ 			parent = READ_ONCE(d->d_parent);
+ 			dir = d_inode_rcu(parent);
+-- 
+2.47.3
+

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Amir Goldstein <amir73il@gmail.com>
+Date: Mon, 14 Dec 2026 13:54:00 +0100
+Subject: [PATCH] ovl: do not report atomic write limits in statx
+
+ovl_getattr() returns the statx of the real file, including the atomic
+write limits and STATX_ATTR_WRITE_ATOMIC.  But overlayfs files do not
+set FMODE_CAN_ATOMIC_WRITE, so a write with RWF_ATOMIC to an overlayfs
+file fails with EOPNOTSUPP.
+
+fsx enables atomic writes when statx reports atomic write limits, so
+generic/091, generic/263 and generic/760 fail on overlayfs over xfs
+with "dowrite: write: Operation not supported".
+
+Keep STATX_WRITE_ATOMIC in the result mask, but clear
+STATX_ATTR_WRITE_ATOMIC and the limits, which tells the caller that
+atomic writes are not supported.
+
+Fixes: 0f9ca80fa4f9 ("fs: Add initial atomic write support info to statx")
+Cc: stable@vger.kernel.org
+Signed-off-by: Amir Goldstein <amir73il@gmail.com>
+Link: https://patch.msgid.link/20261214125400.2751010-1-amir73il@gmail.com
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 1968af98d3f027aa84a3df72bff6d8cbf62aa679)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/overlayfs/inode.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/fs/overlayfs/inode.c b/fs/overlayfs/inode.c
+index 799b51791407c..45d90b7674216 100644
+--- a/fs/overlayfs/inode.c
++++ b/fs/overlayfs/inode.c
+@@ -183,6 +183,18 @@ int ovl_getattr(struct mnt_idmap *idmap, const struct path *path,
+ 	/* Report the effective immutable/append-only STATX flags */
+ 	generic_fill_statx_attr(inode, stat);
+ 
++	/*
++	 * Overlayfs files do not support RWF_ATOMIC, so do not report the
++	 * atomic write limits of the real file.
++	 */
++	if (stat->result_mask & STATX_WRITE_ATOMIC) {
++		stat->attributes &= ~STATX_ATTR_WRITE_ATOMIC;
++		stat->atomic_write_unit_min = 0;
++		stat->atomic_write_unit_max = 0;
++		stat->atomic_write_unit_max_opt = 0;
++		stat->atomic_write_segments_max = 0;
++	}
++
+ 	/*
+ 	 * For non-dir or same fs, we use st_ino of the copy up origin.
+ 	 * This guaranties constant st_dev/st_ino across copy up.
+-- 
+2.47.3
+

@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Greenberg <michael@greenberg.science>
+Date: Mon, 23 Nov 2026 14:44:28 -0500
+Subject: [PATCH] namei: don't count symlinks twice when a lookup restarts
+
+Since commit 2788cc47f459 ("Don't reset ->total_link_count on nested
+calls of vfs_path_lookup()"), only set_nameidata() sets
+->total_link_count, once per lookup. When a walk in RCU mode fails
+with -ECHILD, filename_lookup(), __filename_parentat(), do_file_open()
+and do_file_open_root() retry it in ref-walk mode with the same
+nameidata, and the retry re-counts every link the abandoned walk had
+already followed. The LOOKUP_REVAL retry after -ESTALE does the same.
+
+So a path that crosses n symlinks fails with -ELOOP if the RCU walk
+got through more than MAXSYMLINKS - n of them before giving up, which
+is possible for any n > MAXSYMLINKS / 2. A mount or umount anywhere
+on the system can make an RCU walk give up, since it changes
+mount_lock's sequence count, so whether such a lookup fails depends on
+unrelated activity. Opening the first link of a chain for 3 s, in a
+4-CPU KVM guest, while another process mounted and unmounted a tmpfs
+in its own mount namespace:
+
+         v7.4-rc4               with this patch
+  links  opens      -ELOOP      opens      -ELOOP
+  20     1,350,902  0           1,109,467  0
+  21     1,352,363  259,737     1,036,744  0
+  40       947,012  449,441       571,202  0
+  41       973,308  973,308       852,776  852,776
+
+Without the mount loop, a 40-link chain never failed: 0 of 1.1 million
+openat2() calls on a v7.3 host. The reproducer is below.
+
+The fix is simple: restart the count in path_init(), which begins
+every attempt, at the value set_nameidata() saved, if such a value
+exists. This avoids the DoS risk 2788cc47f459 fixed while fixing the
+incorrect -ELOOP returns.
+
+Fixes: 2788cc47f459 ("Don't reset ->total_link_count on nested calls of vfs_path_lookup()")
+Cc: stable@vger.kernel.org
+Link: https://github.com/rrnewton/hermit/issues/5045
+Signed-off-by: Michael Greenberg <michael@greenberg.science>
+Link: https://patch.msgid.link/87zeuz5o4j.fsf@hippogriff
+[brauner: add comments to __set_nameidata() and path_init()]
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 3b70f8e60547eda8f6198f10525964834d4e0481)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/namei.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/fs/namei.c b/fs/namei.c
+index 910c8822477ee..39f94187c3ccd 100644
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -765,6 +765,11 @@ static void __set_nameidata(struct nameidata *p, int dfd, struct filename *name)
+ 	p->pathname = likely(name) ? name->name : "";
+ 	p->path.mnt = NULL;
+ 	p->path.dentry = NULL;
++	/*
++	 * path_init() resets this for every attempt but restore_nameidata()
++	 * copies it back to the outer lookup even if path_init() never ran,
++	 * e.g., when alloc_empty_file() fails in do_file_open().
++	 */
+ 	p->total_link_count = old ? old->total_link_count : 0;
+ 	p->saved = old;
+ 	current->nameidata = p;
+@@ -2696,6 +2701,12 @@ static const char *path_init(struct nameidata *nd, unsigned flags)
+ 	nd->flags = flags;
+ 	nd->state |= ND_JUMPED;
+ 
++	/*
++	 * Restart the count for every attempt so that a retry after -ECHILD
++	 * or -ESTALE doesn't count the same links twice.
++	 */
++	nd->total_link_count = nd->saved ? nd->saved->total_link_count : 0;
++
+ 	nd->m_seq = __read_seqcount_begin(&mount_lock.seqcount);
+ 	nd->r_seq = __read_seqcount_begin(&rename_lock.seqcount);
+ 	smp_rmb();
+-- 
+2.47.3
+

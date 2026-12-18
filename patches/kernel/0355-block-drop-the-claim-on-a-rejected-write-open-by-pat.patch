@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gleb Chesnokov <gleb.chesnokov@scst.dev>
+Date: Thu, 26 Nov 2026 13:27:00 +0300
+Subject: [PATCH] block: drop the claim on a rejected write open by path
+
+bdev_file_open_by_path() checks whether the device is read-only after
+bdev_file_open_by_dev() has already claimed it for the caller's holder.
+On this error path, fput() can defer ->release() until after the caller
+gets -EACCES. A different holder can still get -EBUSY, and the block
+layer can still call ->mark_dead() after the caller has freed its holder
+state. The caller receives no file with which to release the claim.
+
+Use bdev_fput() to drop the claim acquired by this open before returning
+-EACCES. The final file release can still be deferred.
+
+Fixes: f3a608827d1f ("bdev: open block device as files")
+Signed-off-by: Gleb Chesnokov <gleb.chesnokov@scst.dev>
+Link: https://patch.msgid.link/b520c362-c26f-4796-847e-b982383582b0@scst.dev
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 9645b27aa1f24d7448a20e5512c46bfcb88da0c0)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ block/bdev.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/block/bdev.c b/block/bdev.c
+index 5a9c2549c08da..f85a4c84ca8eb 100644
+--- a/block/bdev.c
++++ b/block/bdev.c
+@@ -1093,7 +1093,7 @@ struct file *bdev_file_open_by_path(const char *path, blk_mode_t mode,
+ 	file = bdev_file_open_by_dev(dev, mode, holder, hops);
+ 	if (!IS_ERR(file) && (mode & BLK_OPEN_WRITE)) {
+ 		if (bdev_read_only(file_bdev(file))) {
+-			fput(file);
++			bdev_fput(file);
+ 			file = ERR_PTR(-EACCES);
+ 		}
+ 	}
+-- 
+2.47.3
+
