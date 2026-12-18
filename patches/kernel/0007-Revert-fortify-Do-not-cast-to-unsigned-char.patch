@@ -16,7 +16,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/include/linux/fortify-string.h b/include/linux/fortify-string.h
-index 171982e53c9aa..28da31c33ba86 100644
+index a6fe8996d8e55..549a5c9e51e5d 100644
 --- a/include/linux/fortify-string.h
 +++ b/include/linux/fortify-string.h
 @@ -60,7 +60,7 @@ void __write_overflow_field(size_t avail, size_t wanted) __compiletime_warning("

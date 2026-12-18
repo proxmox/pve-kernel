@@ -26,7 +26,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 34 insertions(+), 23 deletions(-)
 
 diff --git a/drivers/pci/quirks.c b/drivers/pci/quirks.c
-index 9ba612b331740..916556145a0d6 100644
+index 4209916dc7cce..a36ca42610eda 100644
 --- a/drivers/pci/quirks.c
 +++ b/drivers/pci/quirks.c
 @@ -80,10 +80,11 @@ static bool pcie_lbms_seen(struct pci_dev *dev, u16 lnksta)

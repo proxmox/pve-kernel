@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Qing Wang <wangqing7171@gmail.com>
+Date: Thu, 10 Dec 2026 13:59:44 +0800
+Subject: [PATCH] perf/core: Preserve parent lost counts in inherited group
+ reads
+
+perf_read_group() first reads the parent group's lost counts, then
+reads the inherited child group's lost counts to the same slots in
+the read buffer, overwriting the parent group's values.
+
+__perf_output_begin() only increments the parent lost_samples count,
+and all the child lost_samples count should be 0. So fix it by the
+easier code '+='.
+
+Selftest result, by ARM64 qemu(task-clock event):
+
+Version     before-fork forked  child-exit
+Base        495         0       495
+`+=`        496         496     496
+
+Fixes: 119a784c8127 ("perf/core: Add a new read format to get a number of lost samples")
+Suggestions-by: Peter Zijlstra <peterz@infradead.org>
+Signed-off-by: Qing Wang <wangqing7171@gmail.com>
+Signed-off-by: Peter Zijlstra (Intel) <peterz@infradead.org>
+Link: https://patch.msgid.link/20261210055944.3521579-1-wangqing7171@gmail.com
+(cherry picked from commit ec8f9151f5ccc4403ee0e8687104b9bff193d389)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/events/core.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/events/core.c b/kernel/events/core.c
+index 51b4e9d402aa8..06f18b2cd014a 100644
+--- a/kernel/events/core.c
++++ b/kernel/events/core.c
+@@ -6177,14 +6177,14 @@ static int __perf_read_group_add(struct perf_event *leader,
+ 	if (read_format & PERF_FORMAT_ID)
+ 		values[n++] = primary_event_id(leader);
+ 	if (read_format & PERF_FORMAT_LOST)
+-		values[n++] = atomic64_read(&leader->lost_samples);
++		values[n++] += atomic64_read(&leader->lost_samples);
+ 
+ 	for_each_sibling_event(sub, leader) {
+ 		values[n++] += perf_event_count(sub, false);
+ 		if (read_format & PERF_FORMAT_ID)
+ 			values[n++] = primary_event_id(sub);
+ 		if (read_format & PERF_FORMAT_LOST)
+-			values[n++] = atomic64_read(&sub->lost_samples);
++			values[n++] += atomic64_read(&sub->lost_samples);
+ 	}
+ 
+ unlock:
+-- 
+2.47.3
+

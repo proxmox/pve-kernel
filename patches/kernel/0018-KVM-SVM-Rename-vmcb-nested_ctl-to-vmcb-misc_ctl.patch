@@ -28,7 +28,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  7 files changed, 21 insertions(+), 21 deletions(-)
 
 diff --git a/arch/x86/include/asm/svm.h b/arch/x86/include/asm/svm.h
-index edde36097ddc3..983db6575141d 100644
+index 8c131609b24ee..19864489d8457 100644
 --- a/arch/x86/include/asm/svm.h
 +++ b/arch/x86/include/asm/svm.h
 @@ -142,7 +142,7 @@ struct __attribute__ ((__packed__)) vmcb_control_area {
@@ -54,7 +54,7 @@ index edde36097ddc3..983db6575141d 100644
  
  #define SVM_TSC_RATIO_RSVD	0xffffff0000000000ULL
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index f5c6539ad1b25..39a75368742ce 100644
+index 47caaf8f0a44b..48af3ab9ebdb5 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -345,7 +345,7 @@ static bool __nested_vmcb_check_controls(struct kvm_vcpu *vcpu,
@@ -130,7 +130,7 @@ index cc82601c3a194..6fd83088059fc 100644
  
  	/*
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 80a42909c3e2e..1b1663debad3a 100644
+index f72c35e4854f9..acee6822c9f15 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
 @@ -1160,7 +1160,7 @@ static void init_vmcb(struct kvm_vcpu *vcpu, bool init_event)
@@ -152,7 +152,7 @@ index 80a42909c3e2e..1b1663debad3a 100644
  	pr_err("%-20s%016llx\n", "avic_vapic_bar:", control->avic_vapic_bar);
  	pr_err("%-20s%016llx\n", "ghcb:", control->ghcb_gpa);
 diff --git a/arch/x86/kvm/svm/svm.h b/arch/x86/kvm/svm/svm.h
-index ce489d74e884c..83221718fabc3 100644
+index e09c71040a6cb..a0aa491131168 100644
 --- a/arch/x86/kvm/svm/svm.h
 +++ b/arch/x86/kvm/svm/svm.h
 @@ -168,7 +168,7 @@ struct vmcb_ctrl_area_cached {

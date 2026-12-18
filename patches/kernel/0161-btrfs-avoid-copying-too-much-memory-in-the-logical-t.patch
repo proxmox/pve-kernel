@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Filipe Manana <fdmanana@suse.com>
+Date: Tue, 17 Nov 2026 15:18:56 +0000
+Subject: [PATCH] btrfs: avoid copying too much memory in the logical to ino
+ ioctl
+
+We always copy the entire data container into user space, no matter how
+many inodes we found. If for example the buffer is 16M (the maximum
+allowed in the v2 version of the ioctl) and we found only one inode, we
+copy 16M back to user space instead of just the amount matching one inode.
+
+Improve on this by copying only what we need.
+
+Reviewed-by: Qu Wenruo <wqu@suse.com>
+Signed-off-by: Filipe Manana <fdmanana@suse.com>
+Signed-off-by: David Sterba <dsterba@suse.com>
+(cherry picked from commit 1ffc274692e4bd2cd085e6e6b4a710c5644e12c9)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/btrfs/ioctl.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/fs/btrfs/ioctl.c b/fs/btrfs/ioctl.c
+index 940b1a296b6fb..b04af06ba259c 100644
+--- a/fs/btrfs/ioctl.c
++++ b/fs/btrfs/ioctl.c
+@@ -3285,6 +3285,15 @@ static long btrfs_ioctl_logical_to_ino(struct btrfs_fs_info *fs_info,
+ 	if (ret < 0)
+ 		goto out;
+ 
++	/*
++	 * Copy only what we found instead of the whole data container. If for
++	 * example 'size' is 16M and we found only 1 inode, it's wasteful to
++	 * copy 16M instead of sizeof(*inodes) + 1 * sizeof(u64)).
++	 * For each inode we find we add 3 elements to the inodes->val array:
++	 * inode number, offset and root ID.
++	 */
++	if (size > sizeof(*inodes))
++		size = sizeof(*inodes) + inodes->elem_cnt * sizeof(u64);
+ 	ret = copy_to_user((void __user *)(unsigned long)loi->inodes, inodes,
+ 			   size);
+ 	if (ret)
+-- 
+2.47.3
+

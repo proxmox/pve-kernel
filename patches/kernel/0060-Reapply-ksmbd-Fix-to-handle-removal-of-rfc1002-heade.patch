@@ -24,7 +24,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 11 insertions(+), 11 deletions(-)
 
 diff --git a/fs/smb/server/server.c b/fs/smb/server/server.c
-index 6e08ed9e2a3c6..e89e38de522c5 100644
+index 11cd540639c1b..7d77e65bf8b3e 100644
 --- a/fs/smb/server/server.c
 +++ b/fs/smb/server/server.c
 @@ -96,7 +96,7 @@ static inline int check_conn_state(struct ksmbd_work *work)
@@ -37,7 +37,7 @@ index 6e08ed9e2a3c6..e89e38de522c5 100644
  		return 1;
  	}
 diff --git a/fs/smb/server/smb_common.c b/fs/smb/server/smb_common.c
-index 4fd76daf01d44..2aaf2b7da93c5 100644
+index 6e1643fb7dc47..1673a03ba3f6d 100644
 --- a/fs/smb/server/smb_common.c
 +++ b/fs/smb/server/smb_common.c
 @@ -164,7 +164,7 @@ int ksmbd_verify_smb_message(struct ksmbd_work *work)
@@ -90,7 +90,7 @@ index 4fd76daf01d44..2aaf2b7da93c5 100644
  	if (conn->need_neg == false) {
  		if (proto == SMB1_PROTO_NUMBER)
  			return -EINVAL;
-@@ -598,12 +598,12 @@ static int __smb2_negotiate(struct ksmbd_conn *conn)
+@@ -596,12 +596,12 @@ static int __smb2_negotiate(struct ksmbd_conn *conn)
  
  static int smb_handle_negotiate(struct ksmbd_work *work)
  {

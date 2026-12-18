@@ -31,7 +31,7 @@ index 5b0c40d111091..9fe4b51687082 100644
  #define X86_FEATURE_V_SPEC_CTRL		(15*32+20) /* "v_spec_ctrl" Virtual SPEC_CTRL */
  #define X86_FEATURE_VNMI		(15*32+25) /* "vnmi" Virtual NMI */
 diff --git a/arch/x86/include/asm/svm.h b/arch/x86/include/asm/svm.h
-index 983db6575141d..d1dc1ad126306 100644
+index 19864489d8457..d95ba3274dbdf 100644
 --- a/arch/x86/include/asm/svm.h
 +++ b/arch/x86/include/asm/svm.h
 @@ -242,6 +242,7 @@ struct __attribute__ ((__packed__)) vmcb_control_area {

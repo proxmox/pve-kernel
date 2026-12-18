@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nguyen Ngoc Thang <ngocthang2710.1999@gmail.com>
+Date: Mon, 30 Nov 2026 21:50:25 +0700
+Subject: [PATCH] rds: free zerocopy cookies when the socket is destroyed
+
+rds_release() frees the zerocopy completion cookies still queued on the
+socket, but more can be queued after that. A cookie is only queued when
+the last reference to its message is dropped, and rds_send_drop_to()
+does not wait for references held elsewhere:
+
+ - over loopback, the receiver's queue holds the message itself, so it
+   outlives the sender if the sender closes first;
+
+ - rds_send_xmit() holds a reference to the message it is sending, and
+   may be running in a worker or in another socket's sendmsg().
+
+rds_message_purge() then adds the cookie to the closed socket and drops
+the message's socket reference. Nothing empties the queue again before
+the socket is freed, so the cookie is leaked:
+
+  unreferenced object 0xffff88812a3e1880 (size 64):
+    backtrace:
+      __kmalloc_cache_noprof
+      rds_message_copy_from_user
+      rds_sendmsg
+
+Free the cookies in rds_sock_destruct() instead. Each queued message
+holds a socket reference until its cookie has been queued, so none can
+be added after that. The purge doesn't sleep, so it is safe in the RCU
+callback that destroys bound sockets.
+
+Fixes: 401910db4cd4 ("rds: deliver zerocopy completion notification with data")
+Reported-by: syzbot+b3f058b8e3b0d80d5bfb@syzkaller.appspotmail.com
+Closes: https://syzkaller.appspot.com/bug?extid=b3f058b8e3b0d80d5bfb
+Signed-off-by: Nguyen Ngoc Thang <ngocthang2710.1999@gmail.com>
+Reviewed-by: Allison Henderson <achender@kernel.org>
+Link: https://patch.msgid.link/20261130145025.123903-1-ngocthang2710.1999@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 43435bd91b77c5c5716a9e30c04a3d1a3734d2ca)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/rds/af_rds.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/net/rds/af_rds.c b/net/rds/af_rds.c
+index 36b4e2c802380..15aa13c45462d 100644
+--- a/net/rds/af_rds.c
++++ b/net/rds/af_rds.c
+@@ -77,7 +77,6 @@ static int rds_release(struct socket *sock)
+ 	rds_send_drop_to(rs, NULL);
+ 	rds_rdma_drop_keys(rs);
+ 	rds_notify_queue_get(rs, NULL);
+-	rds_notify_msg_zcopy_purge(&rs->rs_zcookie_queue);
+ 
+ 	spin_lock_bh(&rds_sock_lock);
+ 	list_del_init(&rs->rs_item);
+@@ -668,6 +667,9 @@ static void rds_sock_destruct(struct sock *sk)
+ 
+ 	WARN_ON((&rs->rs_item != rs->rs_item.next ||
+ 		 &rs->rs_item != rs->rs_item.prev));
++
++	/* Messages hold a sock ref until they have queued their cookie. */
++	rds_notify_msg_zcopy_purge(&rs->rs_zcookie_queue);
+ }
+ 
+ static int __rds_create(struct socket *sock, struct sock *sk, int protocol)
+-- 
+2.47.3
+

@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dickson Wu <dickson.wu@certik.com>
+Date: Tue, 1 Dec 2026 20:37:45 +0000
+Subject: [PATCH] tls: avoid recursion in tls_rx_rec_wait()
+
+When a ready record disappears from the TCP receive queue while the
+socket lock is released, tls_strp_msg_load() returns false and
+tls_rx_rec_wait() retries by calling itself.
+
+The wait-queue helpers receive a pointer to a wait entry on this
+function's stack. The compiler cannot tell whether they still have
+that pointer after the entry is removed, so it keeps the stack frame
+when the function calls itself again. GCC 14.2.0 and 15.3.0 and Clang
+19.1.7 and 20.1.8 all emit a call on x86_64 defconfig with CONFIG_TLS=y,
+both with and without KASAN. Each retry adds 128 to 288 bytes to the
+kernel stack.
+
+A local user can keep draining the queue with TCP_ZEROCOPY_RECEIVE while
+a reader waits and overflow the kernel stack. With CONFIG_VMAP_STACK
+that hits the guard page and panics.
+
+Go back to the top of the function instead, as suggested when the
+retry was added, resetting released and ret to what the recursive call
+used.
+
+Suggested-by: Paolo Abeni <pabeni@redhat.com>
+Link: https://lore.kernel.org/netdev/b3a83032-8ed4-4d5d-9df9-6dbd02acac1c@redhat.com/
+Fixes: 6db015fc4b5d ("tls: handle data disappearing from under the TLS ULP")
+Signed-off-by: Dickson Wu <dickson.wu@certik.com>
+Reviewed-by: Sabrina Dubroca <sd@queasysnail.net>
+Link: https://patch.msgid.link/20261201-ktls-recwait-v2-1-12d374acc0ae@certik.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit fa381479d45d84171c19aa0d4ed7335030fe0c71)
+[TL: keep 7.0 psock parameter in tls_rx_rec_wait() signature]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/tls/tls_sw.c | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/net/tls/tls_sw.c b/net/tls/tls_sw.c
+index 3e81547ee9160..af7b49a27f328 100644
+--- a/net/tls/tls_sw.c
++++ b/net/tls/tls_sw.c
+@@ -1411,12 +1411,13 @@ static int
+ tls_rx_rec_wait(struct sock *sk, struct sk_psock *psock, bool nonblock,
+ 		bool released, bool has_copied)
+ {
+-	struct tls_context *tls_ctx = tls_get_ctx(sk);
+-	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_ctx);
++	struct tls_sw_context_rx *ctx = tls_sw_ctx_rx(tls_get_ctx(sk));
+ 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
+-	int ret = 0;
+ 	long timeo;
++	int ret;
+ 
++retry:
++	ret = 0;
+ 	/* a rekey is pending, let userspace deal with it */
+ 	if (unlikely(ctx->key_update_pending))
+ 		return -EKEYEXPIRED;
+@@ -1479,8 +1480,10 @@ tls_rx_rec_wait(struct sock *sk, struct sk_psock *psock, bool nonblock,
+ 			return sock_intr_errno(timeo);
+ 	}
+ 
+-	if (unlikely(!tls_strp_msg_load(&ctx->strp, released)))
+-		return tls_rx_rec_wait(sk, psock, nonblock, false, has_copied);
++	if (unlikely(!tls_strp_msg_load(&ctx->strp, released))) {
++		released = false;
++		goto retry;
++	}
+ 
+ 	return 1;
+ }
+-- 
+2.47.3
+

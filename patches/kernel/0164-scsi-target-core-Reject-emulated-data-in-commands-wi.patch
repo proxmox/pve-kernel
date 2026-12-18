@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zakaria Belkadi <zakaria.belkadi@inria.fr>
+Date: Mon, 23 Nov 2026 18:04:51 +0100
+Subject: [PATCH] scsi: target: core: Reject emulated data-in commands with a
+ data-out buffer
+
+Some SCSI commands are answered by the target core itself, for example
+INQUIRY, MODE SENSE and READ CAPACITY. Their handlers copy the reply into
+the command's data buffer. They do not check whether that buffer was
+submitted as data-in or data-out.
+
+With vhost-scsi, the guest chooses the direction, and the host takes the
+pages of a data-out buffer for reading only (no FOLL_WRITE). A guest can
+therefore send INQUIRY with a data-out buffer, and the host writes the
+reply into pages it was only allowed to read.
+
+Fail such a command before the handler touches the buffer. The check is
+added to every handler that writes a reply. pscsi_complete_cmd() cannot
+return an error, so it skips its MODE SENSE fix-up instead. Handlers that
+only read the buffer (MODE SELECT, UNMAP, ...) are not changed.
+
+This is analogous to CVE-2026-99587, which was fixed for libata by commit
+a4845f077415 ("ata: libata-scsi: reject data-in commands with a data-out
+buffer").
+
+Tested on v7.4-rc3 with a vhost-scsi LUN. Before the patch, the INQUIRY
+succeeds and the buffer is overwritten. After the patch, it fails with
+CHECK CONDITION and the buffer is unchanged. Normal use of the LUN still
+works.
+
+Cc: stable@vger.kernel.org
+Fixes: 05d1c7c0d0db ("target: Make all control CDBs scatter-gather")
+Signed-off-by: Zakaria Belkadi <zakaria.belkadi@inria.fr>
+Reviewed-by: Mike Christie <michael.christie@oracle.com>
+Signed-off-by: Martin K. Petersen (Oracle) <mkp@kernel.org>
+(cherry picked from commit 5024fac61bb1733f07a930ccfda9526be45fc849)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/target/target_core_alua.c  |  8 ++++++++
+ drivers/target/target_core_pr.c    |  4 ++++
+ drivers/target/target_core_pscsi.c |  5 +++--
+ drivers/target/target_core_sbc.c   |  8 ++++++++
+ drivers/target/target_core_spc.c   | 24 ++++++++++++++++++++++++
+ drivers/target/target_core_xcopy.c |  4 ++++
+ 6 files changed, 51 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/target/target_core_alua.c b/drivers/target/target_core_alua.c
+index 60e5e35b34add..4f7e157be1c4a 100644
+--- a/drivers/target/target_core_alua.c
++++ b/drivers/target/target_core_alua.c
+@@ -61,6 +61,10 @@ target_emulate_report_referrals(struct se_cmd *cmd)
+ 	unsigned char *buf;
+ 	u32 rd_len = 0, off;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	if (cmd->data_length < 4) {
+ 		pr_warn("REPORT REFERRALS allocation length %u too"
+ 			" small\n", cmd->data_length);
+@@ -142,6 +146,10 @@ target_emulate_report_target_port_groups(struct se_cmd *cmd)
+ 	u32 rd_len = 0, off;
+ 	int ext_hdr = (cmd->t_task_cdb[1] & 0x20);
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	/*
+ 	 * Skip over RESERVED area to first Target port group descriptor
+ 	 * depending on the PARAMETER DATA FORMAT type..
+diff --git a/drivers/target/target_core_pr.c b/drivers/target/target_core_pr.c
+index 984c6e9c01a8e..a241f115fdd29 100644
+--- a/drivers/target/target_core_pr.c
++++ b/drivers/target/target_core_pr.c
+@@ -4122,6 +4122,10 @@ target_scsi3_emulate_pr_in(struct se_cmd *cmd)
+ 	u8 sa = cmd->t_task_cdb[1] & 0x1f;
+ 	sense_reason_t ret;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	/*
+ 	 * Following spc2r20 5.5.1 Reservations overview:
+ 	 *
+diff --git a/drivers/target/target_core_pscsi.c b/drivers/target/target_core_pscsi.c
+index 9ed2818c3028d..b1eec2ea9d13a 100644
+--- a/drivers/target/target_core_pscsi.c
++++ b/drivers/target/target_core_pscsi.c
+@@ -600,9 +600,10 @@ static void pscsi_complete_cmd(struct se_cmd *cmd, u8 scsi_status,
+ 
+ 	/*
+ 	 * Hack to make sure that Write-Protect modepage is set if R/O mode is
+-	 * forced.
++	 * forced. A data-out buffer may contain pages taken without write
++	 * access: leave it alone.
+ 	 */
+-	if (!cmd->data_length)
++	if (!cmd->data_length || cmd->data_direction == DMA_TO_DEVICE)
+ 		goto after_mode_sense;
+ 
+ 	if (((cdb[0] == MODE_SENSE) || (cdb[0] == MODE_SENSE_10)) &&
+diff --git a/drivers/target/target_core_sbc.c b/drivers/target/target_core_sbc.c
+index 560e62cef7dd3..d50be66d32b95 100644
+--- a/drivers/target/target_core_sbc.c
++++ b/drivers/target/target_core_sbc.c
+@@ -38,6 +38,10 @@ sbc_emulate_readcapacity(struct se_cmd *cmd)
+ 	unsigned char buf[8];
+ 	u32 blocks;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	/*
+ 	 * SBC-2 says:
+ 	 *   If the PMI bit is set to zero and the LOGICAL BLOCK
+@@ -82,6 +86,10 @@ sbc_emulate_readcapacity_16(struct se_cmd *cmd)
+ 	unsigned char buf[32];
+ 	unsigned long long blocks = dev->transport->get_blocks(dev);
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	memset(buf, 0, sizeof(buf));
+ 	put_unaligned_be64(blocks, &buf[0]);
+ 	put_unaligned_be32(dev->dev_attrib.block_size, &buf[8]);
+diff --git a/drivers/target/target_core_spc.c b/drivers/target/target_core_spc.c
+index f964a531e053a..f7e1656579d88 100644
+--- a/drivers/target/target_core_spc.c
++++ b/drivers/target/target_core_spc.c
+@@ -761,6 +761,10 @@ spc_emulate_inquiry(struct se_cmd *cmd)
+ 	int p;
+ 	int len = 0;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	buf = kzalloc(SE_INQUIRY_BUF, GFP_KERNEL);
+ 	if (!buf) {
+ 		pr_err("Unable to allocate response buffer for INQUIRY\n");
+@@ -1052,6 +1056,10 @@ static sense_reason_t spc_emulate_modesense(struct se_cmd *cmd)
+ 	int ret;
+ 	int i;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	memset(buf, 0, SE_MODE_PAGE_BUF);
+ 
+ 	/*
+@@ -1230,6 +1238,10 @@ static sense_reason_t spc_emulate_request_sense(struct se_cmd *cmd)
+ 	unsigned char buf[SE_SENSE_BUF];
+ 	bool desc_format = target_sense_desc_format(cmd->se_dev);
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	memset(buf, 0, SE_SENSE_BUF);
+ 
+ 	if (cdb[1] & 0x01) {
+@@ -1265,6 +1277,10 @@ sense_reason_t spc_emulate_report_luns(struct se_cmd *cmd)
+ 	u32 lun_count = 0, offset = 8;
+ 	__be32 len;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	buf = transport_kmap_data_sg(cmd);
+ 	if (cmd->data_length && !buf)
+ 		return TCM_LOGICAL_UNIT_COMMUNICATION_FAILURE;
+@@ -2265,6 +2281,10 @@ spc_emulate_report_supp_op_codes(struct se_cmd *cmd)
+ 	if (!cmd->se_dev->dev_attrib.emulate_rsoc)
+ 		return TCM_UNSUPPORTED_SCSI_OPCODE;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	rbuf = transport_kmap_data_sg(cmd);
+ 	if (cmd->data_length && !rbuf) {
+ 		ret = TCM_LOGICAL_UNIT_COMMUNICATION_FAILURE;
+@@ -2374,6 +2394,10 @@ spc_emulate_report_id_info(struct se_cmd *cmd)
+ 	u8 *cdb = cmd->t_task_cdb;
+ 	sense_reason_t rc;
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	switch ((cdb[10] >> 1)) {
+ 	case 2:
+ 		rc = spc_fill_pd_text_id_info(cmd, cdb);
+diff --git a/drivers/target/target_core_xcopy.c b/drivers/target/target_core_xcopy.c
+index 9e5e94f3aa5d3..62d42944c07b8 100644
+--- a/drivers/target/target_core_xcopy.c
++++ b/drivers/target/target_core_xcopy.c
+@@ -1016,6 +1016,10 @@ sense_reason_t target_do_receive_copy_results(struct se_cmd *se_cmd)
+ 		return TCM_UNSUPPORTED_SCSI_OPCODE;
+ 	}
+ 
++	/* A data-out buffer may contain pages taken without write access. */
++	if (se_cmd->data_direction == DMA_TO_DEVICE)
++		return TCM_INVALID_FIELD_IN_COMMAND_IU;
++
+ 	pr_debug("Entering target_do_receive_copy_results: SA: 0x%02x, List ID:"
+ 		" 0x%02x, AL: %u\n", sa, list_id, se_cmd->data_length);
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Todd Freed <toddfreed@meta.com>
+Date: Mon, 23 Nov 2026 17:05:55 -0800
+Subject: [PATCH] net: don't fragment decrypted skbs
+
+On transmit, skb->decrypted means the device must encrypt the skb.
+If it can't do that, then the packet should be dropped, not transmitted
+in the clear.
+
+ip_do_fragment() and ip6_fragment() on a decrypted skb produce
+fragments which have skb->decrypted unset, and can be sent out
+unencrypted.
+
+Tx of individually encrypted fragments would not work anyway, because
+encrypting needs the L4 header, which non-initial fragments do not have.
+
+kTLS could encrypt in software before fragmenting. That would not work
+for PSP offload, which does not have a software fallback path.
+
+TCP sizes segments to the MTU, so PSP and kTLS socket packets normally
+won't reach this path. An IPv4 TCP socket can be made to send fragments
+by setting a route MTU above the device MTU and disabling PMTUD on the
+socket (IP_PMTUDISC_OMIT). The selftest later in the series does this.
+
+Emitting fragments from an IPv6 TCP socket requires more steps, but is
+also possible. The test setup here uses IPVS, which sets ignore_df on
+forwarded packets. In ip6_fragment(), check skb->decrypted after the
+ignore_df and frag_max_size too-big checks, so that a local socket still
+gets PKT_TOOBIG for path MTU discovery.
+
+Tested with TLS Tx offload on mlx5 (ConnectX-7), over IPv4. Without
+this patch some fragments after the first go out in cleartext; with it
+they're dropped (IpFragFails) and the connection stalls.
+
+Tested over IPv6, with TLS Tx offload and PSP on mlx5 (ConnectX-7),
+through an IPVS DR service with a local client. Without this patch,
+fragments after the first go out in cleartext, and the peer reassembles
+them; with it they're dropped (Ip6FragFails).
+
+Fixes: e8f69799810c ("net/tls: Add generic NIC offload infrastructure")
+Fixes: 659a2899a57d ("tcp: add datapath logic for PSP with inline key exchange")
+Cc: stable@vger.kernel.org
+Signed-off-by: Todd Freed <toddfreed@meta.com>
+Link: https://patch.msgid.link/20261124010601.3995693-4-toddfreed@meta.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 7a4b2f431908edcaad6a2f21afd1c8d4b1dc70d1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/ip_output.c  | 8 ++++++++
+ net/ipv6/ip6_output.c | 9 +++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/net/ipv4/ip_output.c b/net/ipv4/ip_output.c
+index 320d9ed9dc54c..d4474c9f7f0ed 100644
+--- a/net/ipv4/ip_output.c
++++ b/net/ipv4/ip_output.c
+@@ -771,6 +771,14 @@ int ip_do_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,
+ 	struct ip_frag_state state;
+ 	int err = 0;
+ 
++	/* PSP and TLS offload need the packet's L4 header, which non-initial
++	 * fragments do not have.
++	 */
++	if (unlikely(skb_is_decrypted(skb))) {
++		err = -EMSGSIZE;
++		goto fail;
++	}
++
+ 	/* for offloaded checksums cleanup checksum before fragmentation */
+ 	if (skb->ip_summed == CHECKSUM_PARTIAL) {
+ 		err = ip_check_csum_start(skb);
+diff --git a/net/ipv6/ip6_output.c b/net/ipv6/ip6_output.c
+index 5aed60676e8ee..54690547caef7 100644
+--- a/net/ipv6/ip6_output.c
++++ b/net/ipv6/ip6_output.c
+@@ -900,6 +900,15 @@ int ip6_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,
+ 			mtu = IPV6_MIN_MTU;
+ 	}
+ 
++	/* PSP and TLS offload need the packet's L4 header, which non-initial
++	 * fragments do not have. Checked after the too-big checks above,
++	 * so that PMTUD for a local socket works.
++	 */
++	if (unlikely(skb_is_decrypted(skb))) {
++		err = -EMSGSIZE;
++		goto fail;
++	}
++
+ 	if (np) {
+ 		u32 frag_size = READ_ONCE(np->frag_size);
+ 
+-- 
+2.47.3
+

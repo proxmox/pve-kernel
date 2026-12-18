@@ -87,7 +87,7 @@ index 609477f190e8e..83d68028d4147 100644
 +
  #endif /* __KVM_X86_VMX_CAPS_H */
 diff --git a/arch/x86/kvm/vmx/common.h b/arch/x86/kvm/vmx/common.h
-index f3f4461304553..f60645fb851a9 100644
+index 6191ea92609e1..100e16c5ab4fc 100644
 --- a/arch/x86/kvm/vmx/common.h
 +++ b/arch/x86/kvm/vmx/common.h
 @@ -92,15 +92,15 @@ static inline int __vmx_handle_ept_violation(struct kvm_vcpu *vcpu, gpa_t gpa,

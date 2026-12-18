@@ -37,10 +37,10 @@ index 5392e25c1222f..bc88e06efd46c 100644
  int kvm_handle_page_fault(struct kvm_vcpu *vcpu, u64 error_code,
  				u64 fault_address, char *insn, int insn_len);
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index 232c8da89b2b1..e1b7007913239 100644
+index bcc34798ad8ae..4d3834ba5c514 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -5974,7 +5974,7 @@ EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_init_shadow_npt_mmu);
+@@ -5995,7 +5995,7 @@ EXPORT_SYMBOL_FOR_KVM_INTERNAL(kvm_init_shadow_npt_mmu);
  
  static union kvm_cpu_role
  kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
@@ -49,7 +49,7 @@ index 232c8da89b2b1..e1b7007913239 100644
  {
  	union kvm_cpu_role role = {0};
  
-@@ -5984,6 +5984,7 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
+@@ -6005,6 +6005,7 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
  	 */
  	WARN_ON_ONCE(is_smm(vcpu));
  	role.base.level = level;
@@ -57,7 +57,7 @@ index 232c8da89b2b1..e1b7007913239 100644
  	role.base.has_4_byte_gpte = false;
  	role.base.direct = false;
  	role.base.ad_disabled = !accessed_dirty;
-@@ -5999,13 +6000,13 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
+@@ -6020,13 +6021,13 @@ kvm_calc_shadow_ept_root_page_role(struct kvm_vcpu *vcpu, bool accessed_dirty,
  
  void kvm_init_shadow_ept_mmu(struct kvm_vcpu *vcpu, bool execonly,
  			     int huge_page_level, bool accessed_dirty,

@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Date: Wed, 2 Dec 2026 01:34:04 -0500
+Subject: [PATCH] seg6: check segments_left in the pulled SRH to fix an
+ out-of-bounds read
+
+get_and_validate_srh() relies on ipv6_find_hdr() and IP6_FH_F_SKIP_RH
+to ignore a routing header whose segments_left is 0. ipv6_find_hdr()
+reads the field where the packet data is, which can be a page
+fragment. seg6_get_srh() then pulls the header into the linear area,
+and nothing checks the field in that copy.
+
+A sender that can still write to the fragment, as with an AF_PACKET TX
+ring, can change the field from 1 to 0 between the two reads.
+advance_nextseg() then decrements it to 255 and copies
+srh->segments[255] into the IPv6 destination address, an out-of-bounds
+read 4088 bytes past the start of the SRH:
+
+  BUG: KASAN: slab-out-of-bounds in advance_nextseg+0x2a7/0x2b0
+  Read of size 16 at addr ff110000128e9030 by task seg6_sl_race/289
+
+An unprivileged user can trigger this from a user and network
+namespace, with a seg6local End route and a TX ring on loopback. The
+16 bytes are returned in the ICMPv6 error sent for the new destination
+address: a kernel heap memory disclosure.
+
+get_and_validate_srh() used to check the pulled header. Commit
+fbbc5bc2ab8c ("seg6: ignore routing header with segments left equal to
+0") replaced that check with the lookup flag.
+
+Fix this by checking segments_left in the pulled header again. The
+other SRH fields are already validated there, by seg6_validate_srh().
+A header that the lookup skips is still skipped, so a packet with a
+second SRH is handled as before.
+
+Fixes: fbbc5bc2ab8c ("seg6: ignore routing header with segments left equal to 0")
+Cc: stable@vger.kernel.org
+Reviewed-by: Gabriel Goller <g.goller@proxmox.com>
+Signed-off-by: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Reviewed-by: Hangbin Liu <liuhangbin@kylinos.cn>
+Reviewed-by: Justin Iurman <justin.iurman@gmail.com>
+Reviewed-by: Andrea Mayer <andrea.mayer@uniroma2.it>
+Link: https://patch.msgid.link/20261202063404.6809-1-juanagusnicco@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 229a3df3965f65d673a40b89433518812091eee5)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/seg6_local.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/net/ipv6/seg6_local.c b/net/ipv6/seg6_local.c
+index 82207da08dfda..27157a4456b54 100644
+--- a/net/ipv6/seg6_local.c
++++ b/net/ipv6/seg6_local.c
+@@ -235,6 +235,13 @@ static struct ipv6_sr_hdr *get_and_validate_srh(struct sk_buff *skb)
+ 	if (!srh)
+ 		return NULL;
+ 
++	/* IP6_FH_F_SKIP_RH makes ipv6_find_hdr() check segments_left in place,
++	 * possibly in a page fragment that the sender can still write to.
++	 * Check it again now that the SRH is in the linear area.
++	 */
++	if (srh->segments_left == 0)
++		return NULL;
++
+ #ifdef CONFIG_IPV6_SEG6_HMAC
+ 	if (!seg6_hmac_validate_skb(skb, srh))
+ 		return NULL;
+-- 
+2.47.3
+

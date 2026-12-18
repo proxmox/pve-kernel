@@ -43,7 +43,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 18 insertions(+), 6 deletions(-)
 
 diff --git a/net/ipv6/ip6_output.c b/net/ipv6/ip6_output.c
-index cdac273b015de..32b8eaf610c83 100644
+index 4e3c61e78e10f..5aed60676e8ee 100644
 --- a/net/ipv6/ip6_output.c
 +++ b/net/ipv6/ip6_output.c
 @@ -913,9 +913,15 @@ int ip6_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,

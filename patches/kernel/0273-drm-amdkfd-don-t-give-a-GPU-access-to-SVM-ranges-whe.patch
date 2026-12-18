@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhu Lingshan <lingshan.zhu@amd.com>
+Date: Fri, 20 Nov 2026 17:03:17 +0800
+Subject: [PATCH] drm/amdkfd: don't give a GPU access to SVM ranges when no VM
+
+If a kfd process does not perform ACQUIRE VM for its
+kfd_process_device, the VM of the pdd is NULL.
+
+This commit fails svm_range_check_attr() with -EINVAL,
+before it changes anything when VM is null of a pdd.
+
+When XNACK is enabled, this commit does not give GPUs that
+have not acquired a VM default access to new svm ranges.
+
+Signed-off-by: Zhu Lingshan <lingshan.zhu@amd.com>
+Reviewed-by: Felix Kuehling <felix.kuehling@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 42107c11cb6e5d928252c68dffaf3485f091b357)
+Cc: stable@vger.kernel.org
+(cherry picked from commit f5afbdc590016b17aa66ec8ed6b20bfe884d9e02)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdkfd/kfd_svm.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/amd/amdkfd/kfd_svm.c b/drivers/gpu/drm/amd/amdkfd/kfd_svm.c
+index 044057f212231..afa8b8faee4b4 100644
+--- a/drivers/gpu/drm/amd/amdkfd/kfd_svm.c
++++ b/drivers/gpu/drm/amd/amdkfd/kfd_svm.c
+@@ -328,6 +328,7 @@ svm_range *svm_range_new(struct svm_range_list *svms, uint64_t start,
+ 	uint64_t size = last - start + 1;
+ 	struct svm_range *prange;
+ 	struct kfd_process *p;
++	int i;
+ 
+ 	prange = kzalloc_obj(*prange);
+ 	if (!prange)
+@@ -356,9 +357,17 @@ svm_range *svm_range_new(struct svm_range_list *svms, uint64_t start,
+ 	mutex_init(&prange->migrate_mutex);
+ 	mutex_init(&prange->lock);
+ 
+-	if (p->xnack_enabled)
++	if (p->xnack_enabled) {
+ 		bitmap_copy(prange->bitmap_access, svms->bitmap_supported,
+ 			    MAX_GPU_INSTANCE);
++		for_each_set_bit(i, svms->bitmap_supported, p->n_pdds) {
++			if (!p->pdds[i]->drm_priv) {
++				pr_debug("GPU %d has no VM acquired, skip mapping SVM range [0x%llx 0x%llx] to it\n",
++					 p->pdds[i]->user_gpu_id, start, last);
++				clear_bit(i, prange->bitmap_access);
++			}
++		}
++	}
+ 
+ 	svm_range_set_default_attributes(svms, &prange->preferred_loc,
+ 					 &prange->prefetch_loc,
+@@ -733,6 +742,13 @@ svm_range_check_attr(struct kfd_process *p,
+ 			break;
+ 		case KFD_IOCTL_SVM_ATTR_ACCESS:
+ 		case KFD_IOCTL_SVM_ATTR_ACCESS_IN_PLACE:
++			gpuidx = kfd_process_gpuidx_from_gpuid(p, val);
++			if (gpuidx >= 0 && !p->pdds[gpuidx]->drm_priv) {
++				pr_debug("GPU %d has no VM acquired, so SVM does not work on it, please acquire VM for it first\n",
++					 val);
++				return -EINVAL;
++			}
++			break;
+ 		case KFD_IOCTL_SVM_ATTR_NO_ACCESS:
+ 			gpuidx = kfd_process_gpuidx_from_gpuid(p, val);
+ 			break;
+-- 
+2.47.3
+

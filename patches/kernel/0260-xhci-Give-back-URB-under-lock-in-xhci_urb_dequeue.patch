@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chien Kun Niu <rickyniu@google.com>
+Date: Fri, 27 Nov 2026 14:17:48 +0200
+Subject: [PATCH] xhci: Give back URB under lock in xhci_urb_dequeue()
+
+Before commit 36dc01657b49 ("usb: host: xhci: Support running urb
+giveback in tasklet context") set HCD_BH, usb_hcd_giveback_urb() ran
+urb->complete() synchronously, so xHCI had to drop xhci->lock before
+giving back an URB. That commit updated xhci_giveback_urb_in_irq() to
+keep xhci->lock held across usb_hcd_giveback_urb(), covering normal
+completions, xhci_process_cancelled_tds(), and xhci_hc_died(), while
+the open-coded err_giveback path in xhci_urb_dequeue() was missed.
+
+Dropping xhci->lock between usb_hcd_unlink_urb_from_ep() and
+usb_hcd_giveback_urb() breaks per-endpoint giveback serialization: a
+concurrent xhci_urb_dequeue() or xhci_hc_died() can acquire xhci->lock
+and queue a later URB onto bh->head ahead of this one, completing URBs
+out of order. When spinlocks disable interrupts, unlocking first also
+causes a redundant IRQ restore/save bounce into bh->lock, and without
+an IRQ-safe bh->lock it exposed task-context unlinks to a same-CPU
+deadlock.
+
+Move usb_hcd_giveback_urb() before spin_unlock_irqrestore(&xhci->lock,
+flags) in err_giveback to match xhci_giveback_urb_in_irq().
+
+Fixes: 36dc01657b49 ("usb: host: xhci: Support running urb giveback in tasklet context")
+Cc: stable@vger.kernel.org
+Signed-off-by: Chien Kun Niu <rickyniu@google.com>
+Signed-off-by: Mathias Nyman <mathias.nyman@linux.intel.com>
+Link: https://patch.msgid.link/20261127121755.281420-4-mathias.nyman@linux.intel.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 2249ae4ff9bda7eb7ed6899c2a5cac53db40b2d8)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/usb/host/xhci.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
+index 1ca494c49eb26..52bbfb9e1e217 100644
+--- a/drivers/usb/host/xhci.c
++++ b/drivers/usb/host/xhci.c
+@@ -1897,8 +1897,8 @@ static int xhci_urb_dequeue(struct usb_hcd *hcd, struct urb *urb, int status)
+ 	if (urb_priv)
+ 		xhci_urb_free_priv(urb_priv);
+ 	usb_hcd_unlink_urb_from_ep(hcd, urb);
+-	spin_unlock_irqrestore(&xhci->lock, flags);
+ 	usb_hcd_giveback_urb(hcd, urb, -ESHUTDOWN);
++	spin_unlock_irqrestore(&xhci->lock, flags);
+ 	return ret;
+ }
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fang Xieyan <fangxy@xiaopeng.com>
+Date: Tue, 1 Dec 2026 17:17:22 +0800
+Subject: [PATCH] vhost-vdpa: use vma_lookup() in vhost_vdpa_va_map()
+
+find_vma() returns the first VMA whose vm_end is past the address and
+says nothing about vm_start.  When uaddr lies in an unmapped gap,
+vhost_vdpa_va_map() uses that VMA anyway: uaddr - vma->vm_start
+wraps in u64 arithmetic, so map_file->offset becomes a file offset
+that belongs to no VMA, and map_size counts the gap towards it.
+
+Measured on v7.4-rc5: a request whose uaddr lies in a gap below a
+file-backed VMA reaches the parent as dma_map with
+offset=0xfffffffffffff000, and vhost_vdpa_map() has already added the
+range to the IOTLB at that point, so the address space ends up
+mapping bytes that no VMA backs.
+
+Use vma_lookup(), which returns a VMA only when it holds the address:
+unmapped bytes then fail the request with -EINVAL, as they do on the
+physical address path, where pin_user_pages() cannot pin what no VMA
+covers.  When the first lookup fails, map_iova is still iova, so the
+rollback calls vhost_vdpa_unmap() with size 0: that is what the
+previous patch of this series closes.
+
+Fixes: d8945ec41120 ("vdpa: Support transferring virtual addressing during DMA mapping")
+Cc: stable@vger.kernel.org
+Link: https://lore.kernel.org/all/20261126072414.97199-1-fangxy@xiaopeng.com/
+Suggested-by: Jiaming Fan <fan.jiaming@hotmail.com>
+Signed-off-by: Fang Xieyan <fangxy@xiaopeng.com>
+Signed-off-by: Michael S. Tsirkin <mst@redhat.com>
+Message-ID: <20261201091722.46805-3-fangxy@xiaopeng.com>
+(cherry picked from commit bce99a83cb7e1165a2020bf8afcd1ea375d0ebcf)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/vhost/vdpa.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/vhost/vdpa.c b/drivers/vhost/vdpa.c
+index 14e32374b10ed..c641f23f000e7 100644
+--- a/drivers/vhost/vdpa.c
++++ b/drivers/vhost/vdpa.c
+@@ -1159,7 +1159,7 @@ static int vhost_vdpa_va_map(struct vhost_vdpa *v,
+ 	mmap_read_lock(dev->mm);
+ 
+ 	while (size) {
+-		vma = find_vma(dev->mm, uaddr);
++		vma = vma_lookup(dev->mm, uaddr);
+ 		if (!vma) {
+ 			ret = -EINVAL;
+ 			break;
+-- 
+2.47.3
+

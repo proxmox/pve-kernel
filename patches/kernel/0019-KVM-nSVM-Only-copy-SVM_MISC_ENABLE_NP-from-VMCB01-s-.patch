@@ -26,7 +26,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index 39a75368742ce..48fbd1458f155 100644
+index 48af3ab9ebdb5..f69a2322123dc 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -807,8 +807,16 @@ static void nested_vmcb02_prepare_control(struct vcpu_svm *svm)

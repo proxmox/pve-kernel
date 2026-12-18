@@ -26,10 +26,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  4 files changed, 43 insertions(+), 8 deletions(-)
 
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index b70b414493c99..232c8da89b2b1 100644
+index cc11848334368..bcc34798ad8ae 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -5582,7 +5582,6 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5603,7 +5603,6 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  {
  	unsigned byte;
  
@@ -37,7 +37,7 @@ index b70b414493c99..232c8da89b2b1 100644
  	const u16 w = ACC_BITS_MASK(ACC_WRITE_MASK);
  	const u16 r = ACC_BITS_MASK(ACC_READ_MASK);
  
-@@ -5623,8 +5622,18 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
+@@ -5644,8 +5643,18 @@ static void update_permission_bitmask(struct kvm_mmu *mmu, bool ept)
  		u16 smapf = 0;
  
  		if (ept) {

@@ -77,10 +77,10 @@ index a882352f20e7e..5a722243bc15e 100644
  
  static inline bool kvm_has_mirrored_tdp(const struct kvm *kvm)
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index d60471c876fbb..0d3be229cab64 100644
+index 177cb6112166a..886deaee4334a 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -4359,8 +4359,14 @@ static gpa_t nonpaging_gva_to_gpa(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
+@@ -4380,8 +4380,14 @@ static gpa_t nonpaging_gva_to_gpa(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
  {
  	if (exception)
  		exception->error_code = 0;
@@ -149,7 +149,7 @@ index d19a9e7e41f37..d355d1e6121e6 100644
  		return 0;
  
 diff --git a/arch/x86/kvm/x86.c b/arch/x86/kvm/x86.c
-index 31494a04d8c8c..9eab037744d09 100644
+index c03c3e0b86661..63c6c1fc26f69 100644
 --- a/arch/x86/kvm/x86.c
 +++ b/arch/x86/kvm/x86.c
 @@ -7462,7 +7462,8 @@ void kvm_get_segment(struct kvm_vcpu *vcpu,

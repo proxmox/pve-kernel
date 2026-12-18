@@ -139,10 +139,10 @@ index ff77359f648f2..0f60bb6f958dd 100644
  
  		++vcpu->stat.tlb_flush;
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index 60c53e2de81a8..50e3a9f2ef42c 100644
+index 8088f7fdd6bc9..a2ca1081b14d1 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -6630,7 +6630,7 @@ void kvm_mmu_invalidate_addr(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
+@@ -6651,7 +6651,7 @@ void kvm_mmu_invalidate_addr(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu,
  		if (is_noncanonical_invlpg_address(addr, vcpu))
  			return;
  
@@ -152,7 +152,7 @@ index 60c53e2de81a8..50e3a9f2ef42c 100644
  
  	if (!mmu->sync_spte)
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 467c33465d0ed..251c1ca443fcc 100644
+index 64ec7a141bc71..1b7d5d5838fd8 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
 @@ -4176,13 +4176,6 @@ static void svm_flush_tlb_all(struct kvm_vcpu *vcpu)

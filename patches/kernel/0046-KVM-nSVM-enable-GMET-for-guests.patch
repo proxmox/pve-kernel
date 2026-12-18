@@ -17,7 +17,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  2 files changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index 3c29f04d3a930..ae84f9d321f8f 100644
+index f279198f1eb73..ecd855221279d 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -459,11 +459,14 @@ void __nested_copy_vmcb_control_to_cache(struct kvm_vcpu *vcpu,
@@ -45,10 +45,10 @@ index 3c29f04d3a930..ae84f9d321f8f 100644
  		nested_svm_init_mmu_context(vcpu);
  	}
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 273ab0fff45a9..467c33465d0ed 100644
+index 84a4f12f022ab..64ec7a141bc71 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
-@@ -5502,6 +5502,9 @@ static __init void svm_set_cpu_caps(void)
+@@ -5504,6 +5504,9 @@ static __init void svm_set_cpu_caps(void)
  		if (boot_cpu_has(X86_FEATURE_PFTHRESHOLD))
  			kvm_cpu_cap_set(X86_FEATURE_PFTHRESHOLD);
  

@@ -109,7 +109,7 @@ index 039b8e6f40baf..d4d5c8c43d580 100644
  
  int cpuid_query_maxphyaddr(struct kvm_vcpu *vcpu);
 diff --git a/arch/x86/kvm/x86.c b/arch/x86/kvm/x86.c
-index 6b6e5525e2c65..31494a04d8c8c 100644
+index 9a958877c9bc1..c03c3e0b86661 100644
 --- a/arch/x86/kvm/x86.c
 +++ b/arch/x86/kvm/x86.c
 @@ -5457,6 +5457,19 @@ static int kvm_vcpu_ioctl_x86_set_xsave(struct kvm_vcpu *vcpu,

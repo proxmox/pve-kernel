@@ -41,10 +41,10 @@ index bc88e06efd46c..6434598646140 100644
  			     int huge_page_level, bool accessed_dirty,
  			     bool mbec, gpa_t new_eptp);
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index 6535c3be517fe..b26636a3dd4ef 100644
+index e0e5bff4e7202..f1c6aaa2a70b3 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -5954,13 +5954,13 @@ static void kvm_init_shadow_mmu(struct kvm_vcpu *vcpu,
+@@ -5975,13 +5975,13 @@ static void kvm_init_shadow_mmu(struct kvm_vcpu *vcpu,
  	shadow_mmu_init_context(vcpu, context, cpu_role, root_role);
  }
  
@@ -63,7 +63,7 @@ index 6535c3be517fe..b26636a3dd4ef 100644
  	};
  	union kvm_cpu_role cpu_role = kvm_calc_cpu_role(vcpu, &regs);
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index 6e07b789fbcf7..c4193cc3a6bee 100644
+index 7dab68631b453..36ea500f8eebc 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -95,7 +95,7 @@ static void nested_svm_init_mmu_context(struct kvm_vcpu *vcpu)

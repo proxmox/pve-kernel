@@ -12,10 +12,10 @@ This reverts commit 86e96316b55f726c46dac841ea17ddfd36563df4.
  delete mode 100644 include/cxl/cxl.h
 
 diff --git a/drivers/cxl/core/region.c b/drivers/cxl/core/region.c
-index b568e9cd3d57c..a664f3b6cdec4 100644
+index 4a02928f660b6..218fd30c25182 100644
 --- a/drivers/cxl/core/region.c
 +++ b/drivers/cxl/core/region.c
-@@ -12,7 +12,6 @@
+@@ -13,7 +13,6 @@
  #include <linux/idr.h>
  #include <linux/memory-tiers.h>
  #include <linux/string_choices.h>
@@ -23,7 +23,7 @@ index b568e9cd3d57c..a664f3b6cdec4 100644
  #include <cxlmem.h>
  #include <cxl.h>
  #include "core.h"
-@@ -4178,35 +4177,6 @@ static int cxl_region_setup_poison(struct cxl_region *cxlr)
+@@ -4007,35 +4006,6 @@ static int cxl_region_setup_poison(struct cxl_region *cxlr)
  	return devm_add_action_or_reset(dev, remove_debugfs, dentry);
  }
  

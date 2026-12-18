@@ -30,10 +30,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/mm/memfd.c b/mm/memfd.c
-index 2ab7a08fd3b9c..a931664725935 100644
+index 7d4d08410ea78..efeeae1e71a51 100644
 --- a/mm/memfd.c
 +++ b/mm/memfd.c
-@@ -356,7 +356,7 @@ static int check_sysctl_memfd_noexec(unsigned int *flags)
+@@ -363,7 +363,7 @@ static int check_sysctl_memfd_noexec(unsigned int *flags)
  	}
  
  	if (!(*flags & MFD_NOEXEC_SEAL) && sysctl >= MEMFD_NOEXEC_SCOPE_NOEXEC_ENFORCED) {

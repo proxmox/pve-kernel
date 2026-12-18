@@ -81,10 +81,10 @@ index 5a722243bc15e..e7932e90914f9 100644
  
  static inline bool kvm_has_mirrored_tdp(const struct kvm *kvm)
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index 48fbd1458f155..6e07b789fbcf7 100644
+index f69a2322123dc..7dab68631b453 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
-@@ -2008,8 +2008,23 @@ static bool svm_get_nested_state_pages(struct kvm_vcpu *vcpu)
+@@ -2017,8 +2017,23 @@ static bool svm_get_nested_state_pages(struct kvm_vcpu *vcpu)
  	return true;
  }
  
@@ -134,7 +134,7 @@ index c5d37ab6ee368..14e65fe562c9c 100644
  	.check_events = vmx_check_nested_events,
  	.has_events = vmx_has_nested_events,
 diff --git a/arch/x86/kvm/x86.c b/arch/x86/kvm/x86.c
-index 9eab037744d09..ca7e57c49a19f 100644
+index 63c6c1fc26f69..7e7c8224031e3 100644
 --- a/arch/x86/kvm/x86.c
 +++ b/arch/x86/kvm/x86.c
 @@ -7461,22 +7461,6 @@ void kvm_get_segment(struct kvm_vcpu *vcpu,

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jingyi Sun <1045704958@qq.com>
+Date: Wed, 9 Dec 2026 20:55:44 +0800
+Subject: [PATCH] sched/pelt: Avoid 32-bit overflow in accumulate_sum()
+
+In accumulate_sum(), sa->load_sum and sa->runnable_sum are u64 fields,
+but both `load` and `runnable` are unsigned long and `contrib` is u32:
+
+    sa->load_sum += load * contrib;
+    sa->runnable_sum += runnable * contrib << SCHED_CAPACITY_SHIFT;
+
+On 32-bit architectures, both right-hand expressions are evaluated in
+32-bit unsigned long before widening to u64:
+
+- For `runnable_sum`, `contrib` can reach LOAD_AVG_MAX (47742) and
+  SCHED_CAPACITY_SHIFT is 10. In update_hw_load_avg(), passing
+  capacity = 1024 overflows 32 bits as soon as contrib >= 4096 (~4 ms).
+  In __update_load_avg_cfs_rq(), h_nr_runnable >= 88 with saturated
+  contrib also overflows 32 bits.
+- For `load_sum`, on 32-bit kernels scale_load_down(w) is a no-op
+  (NICE_0_LOAD = 1024), so `load * contrib` overflows 32 bits with
+  >= 90 nice-0 tasks (or even two nice -20 tasks).
+
+Observed on QEMU ARM32 (multi_v7): calling accumulate_sum() with
+delta = 5 * 1024 (contrib = 4795), load = 1024, runnable = 1024
+produced sa->runnable_sum = 732954624 instead of 5027921920 (wrapped
+modulo 2^32). With the u64 cast, ARM32 matches ARM64 (5027921920).
+
+Cast `load` and `runnable` to u64 before multiplying and shifting so
+the intermediate arithmetic does not truncate on 32-bit kernels.
+
+Fixes: 9f68395333ad ("sched/pelt: Add a new runnable average signal")
+Signed-off-by: Jingyi Sun <1045704958@qq.com>
+Signed-off-by: Peter Zijlstra (Intel) <peterz@infradead.org>
+Cc: stable@vger.kernel.org
+Link: https://patch.msgid.link/tencent_27B5849FC2B8DFEA5E57F80B2DC14BA3410A@qq.com
+(cherry picked from commit da4a6f99fd04a91f5e27b829668a726df8bbf376)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/sched/pelt.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/sched/pelt.c b/kernel/sched/pelt.c
+index 5ce09a4f996c0..8e0ee34636c38 100644
+--- a/kernel/sched/pelt.c
++++ b/kernel/sched/pelt.c
+@@ -140,9 +140,9 @@ accumulate_sum(u64 delta, struct sched_avg *sa,
+ 	sa->period_contrib = delta;
+ 
+ 	if (load)
+-		sa->load_sum += load * contrib;
++		sa->load_sum += (u64)load * contrib;
+ 	if (runnable)
+-		sa->runnable_sum += runnable * contrib << SCHED_CAPACITY_SHIFT;
++		sa->runnable_sum += (u64)runnable * contrib << SCHED_CAPACITY_SHIFT;
+ 	if (running)
+ 		sa->util_sum += contrib << SCHED_CAPACITY_SHIFT;
+ 
+-- 
+2.47.3
+

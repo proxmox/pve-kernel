@@ -18,10 +18,10 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  4 files changed, 28 insertions(+), 4 deletions(-)
 
 diff --git a/arch/x86/kvm/mmu/mmu.c b/arch/x86/kvm/mmu/mmu.c
-index a9a53aef1b14f..60c53e2de81a8 100644
+index 1ef408aa1ffad..8088f7fdd6bc9 100644
 --- a/arch/x86/kvm/mmu/mmu.c
 +++ b/arch/x86/kvm/mmu/mmu.c
-@@ -5870,7 +5870,6 @@ kvm_calc_tdp_mmu_root_page_role(struct kvm_vcpu *vcpu,
+@@ -5891,7 +5891,6 @@ kvm_calc_tdp_mmu_root_page_role(struct kvm_vcpu *vcpu,
  {
  	union kvm_mmu_page_role role = {0};
  
@@ -29,7 +29,7 @@ index a9a53aef1b14f..60c53e2de81a8 100644
  	role.cr0_wp = true;
  	role.cr4_smep = kvm_x86_call(tdp_has_smep)(vcpu->kvm);
  	role.efer_nx = true;
-@@ -5881,6 +5880,11 @@ kvm_calc_tdp_mmu_root_page_role(struct kvm_vcpu *vcpu,
+@@ -5902,6 +5901,11 @@ kvm_calc_tdp_mmu_root_page_role(struct kvm_vcpu *vcpu,
  	role.direct = true;
  	role.has_4_byte_gpte = false;
  
@@ -42,7 +42,7 @@ index a9a53aef1b14f..60c53e2de81a8 100644
  }
  
 diff --git a/arch/x86/kvm/svm/nested.c b/arch/x86/kvm/svm/nested.c
-index f36edc57d6712..3c29f04d3a930 100644
+index 539fc8b566344..f279198f1eb73 100644
 --- a/arch/x86/kvm/svm/nested.c
 +++ b/arch/x86/kvm/svm/nested.c
 @@ -817,7 +817,7 @@ static void nested_vmcb02_prepare_control(struct vcpu_svm *svm)
@@ -70,7 +70,7 @@ index f36edc57d6712..3c29f04d3a930 100644
  	vcpu->arch.tsc_offset = kvm_calc_nested_tsc_offset(
  			vcpu->arch.l1_tsc_offset,
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 1b1663debad3a..1fc2a2c4612a1 100644
+index acee6822c9f15..f9fb89fd5542e 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
 @@ -136,6 +136,9 @@ module_param(pause_filter_count_max, ushort, 0444);
@@ -106,7 +106,7 @@ index 1b1663debad3a..1fc2a2c4612a1 100644
  /*
   * The kvm parameter can be NULL (module initialization, or invocation before
   * VM creation). Be sure to check the kvm parameter before using it.
-@@ -5351,6 +5363,7 @@ struct kvm_x86_ops svm_x86_ops __initdata = {
+@@ -5353,6 +5365,7 @@ struct kvm_x86_ops svm_x86_ops __initdata = {
  	.write_tsc_multiplier = svm_write_tsc_multiplier,
  
  	.load_mmu_pgd = svm_load_mmu_pgd,
@@ -114,7 +114,7 @@ index 1b1663debad3a..1fc2a2c4612a1 100644
  
  	.check_intercept = svm_check_intercept,
  	.handle_exit_irqoff = svm_handle_exit_irqoff,
-@@ -5583,6 +5596,9 @@ static __init int svm_hardware_setup(void)
+@@ -5585,6 +5598,9 @@ static __init int svm_hardware_setup(void)
  	if (!boot_cpu_has(X86_FEATURE_NPT))
  		npt_enabled = false;
  
@@ -125,7 +125,7 @@ index 1b1663debad3a..1fc2a2c4612a1 100644
  	kvm_configure_mmu(npt_enabled, get_npt_level(),
  			  get_npt_level(), PG_LEVEL_1G);
 diff --git a/arch/x86/kvm/svm/svm.h b/arch/x86/kvm/svm/svm.h
-index 83221718fabc3..2819bd6bad434 100644
+index a0aa491131168..82e15c5d03527 100644
 --- a/arch/x86/kvm/svm/svm.h
 +++ b/arch/x86/kvm/svm/svm.h
 @@ -44,6 +44,7 @@ static inline struct page *__sme_pa_to_page(unsigned long pa)

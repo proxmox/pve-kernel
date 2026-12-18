@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Date: Sat, 28 Nov 2026 12:48:43 -0500
+Subject: [PATCH] tun: clear the socket file pointer on release to fix a struct
+ file UAF
+
+tun_chr_open() stores the file in the socket embedded in the tun_file,
+and nothing clears it when the file is released. A packet written to
+the fd is charged to that socket and keeps it alive, so the socket can
+outlive the file. For a packet that is still in the stack after
+close(), sk->sk_socket->file points to a freed struct file.
+
+xt_owner, nft_meta, nfnetlink_log, nfnetlink_queue, nf_log_syslog and
+cls_flow follow that pointer to read file->f_cred, a use-after-free:
+
+  BUG: KASAN: slab-use-after-free in __nfqnl_enqueue_packet+0x33d0/0x38c0
+  Read of size 8 at addr ff11000010d09930 by task tun_nfqueue_uaf/270
+
+An unprivileged user can trigger this from a user and network
+namespace, by queueing the frames of a bridged tun device (IFF_TAP) to
+nfnetlink_queue with NFQA_CFG_F_UID_GID, closing the fd and requeueing
+a frame with NF_REPEAT. nfnetlink_queue reports the fsuid and fsgid it
+finds through f_cred, so once the freed memory has been reused for data
+the user controls, f_cred is an address of the user's choosing and the
+eight bytes stored there are returned: an arbitrary kernel memory read.
+
+__tun_detach() used to clear the pointer. Commit 66d1b9263a37 ("tun:
+don't zeroize sock->file on detach") removed that in favour of
+sock_release(), which already skipped the tun socket by then and which
+tun no longer calls.
+
+Fix this by clearing the pointer in tun_chr_close(), as
+__sock_release() does for other sockets. vhost-net also uses the
+pointer, but only while it holds a reference to the file.
+
+Trees before v7.1 need the clear to be done under sk_callback_lock,
+which the netfilter readers still take there.
+
+Fixes: 66d1b9263a37 ("tun: don't zeroize sock->file on detach")
+Cc: stable@vger.kernel.org # needs adjustments for <= 7.0
+Signed-off-by: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Link: https://patch.msgid.link/20261128174844.53113-2-juanagusnicco@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 14eed1b19c6680dd9c8f6d8db5092a5fdeacb123)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tun.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/net/tun.c b/drivers/net/tun.c
+index 148e878207944..d5fc3751a2a83 100644
+--- a/drivers/net/tun.c
++++ b/drivers/net/tun.c
+@@ -3532,6 +3532,7 @@ static int tun_chr_close(struct inode *inode, struct file *file)
+ {
+ 	struct tun_file *tfile = file->private_data;
+ 
++	WRITE_ONCE(tfile->socket.file, NULL);
+ 	tun_detach(tfile, true);
+ 
+ 	return 0;
+-- 
+2.47.3
+

@@ -24,7 +24,7 @@ Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
  1 file changed, 12 insertions(+)
 
 diff --git a/arch/x86/kvm/svm/svm.c b/arch/x86/kvm/svm/svm.c
-index 1fc2a2c4612a1..273ab0fff45a9 100644
+index f9fb89fd5542e..84a4f12f022ab 100644
 --- a/arch/x86/kvm/svm/svm.c
 +++ b/arch/x86/kvm/svm/svm.c
 @@ -1954,6 +1954,18 @@ static int npf_interception(struct kvm_vcpu *vcpu)
