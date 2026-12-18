@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Wed, 9 Dec 2026 13:28:54 +0100
+Subject: [PATCH] mptcp: stop resending data to a peer that fell back
+
+recv() on an established MPTCP connection can silently return data that
+it has returned before, again and again, if the receiver falls back to
+TCP and the sender does not.
+
+While no DATA_ACK arrives, the MPTCP retransmit timer makes
+mptcp_sendmsg_frag() queue old data on the subflow again: either
+fragments from __mptcp_retrans(), or a zero window probe. That is only
+correct while the receiver reads the DSS mapping of these bytes and
+drops them as duplicates: a receiver that has fallen back to TCP
+delivers them as new data. But mptcp_incoming_options() ignores a bare
+ACK, one with no MPTCP option, on a fully established subflow, so a
+sender that gets only bare ACKs from that receiver stays in MPTCP mode:
+
+    sender                            receiver
+    ======                            ========
+    send bytes N to M
+    (a middlebox removes the DSS)
+                                      no DSS: fall back
+                                      deliver N to M, send a bare ACK
+    no DATA_ACK, the timer expires
+    send bytes N to M again
+                                      deliver N to M again  <-- wrong
+                                      send a bare ACK
+
+The fix used here is to:
+- reset the subflow, with the reason "middlebox interference", when
+  mptcp_sendmsg_frag() has more old data to queue and only bare ACKs
+  have acknowledged the old data queued so far. The test reads
+  old_data_pending, which the earlier commit "mptcp: do not fallback
+  while old data is in flight" sets when old data is queued. That commit
+  clears it when a segment with a DSS, other than an infinite mapping,
+  acknowledges old_data_end, the TCP sequence number after that data.
+  The reset is counted in FallbackFailed: the peer has likely fallen
+  back, but this side cannot
+- clear old_data_pending for a segment with any other MPTCP option too,
+  in mptcp_incoming_options(). An infinite mapping stays the exception
+- skip a zero window probe while the TCP retransmit queue of the subflow
+  holds data: the MPTCP retransmit timer, armed when a push leaves data
+  behind, tries again later
+- drop the segment in mptcp_incoming_options() if the push done when
+  processing its DATA_ACK resets the subflow: it is not queued on the
+  closed subflow then, as with a reset done earlier
+
+This limits the repeats, but does not prevent the first one: data that
+was new when it was first sent does not set old_data_pending, so its
+first MPTCP-level retransmission is still delivered twice by a peer that
+has fallen back. After a failed MP_JOIN, more of the reinjected data can
+be. The same is true for a zero window probe whose DSS is removed: a
+peer falling back on it delivers it as the next byte, then this byte
+again, when it is sent as new data.
+
+A consequence: a peer still in MPTCP mode, whose options are removed on
+the way back for a while only, recovered once the options came back.
+Its subflow is now reset as soon as more old data is due.
+
+This issue has been found with the help of an LLM, and reproduced in a
+VM, with the reproducer shared with the original version of this patch:
+between two unmodified Linux hosts, nftables removing the MPTCP options
+in the middle of the transfer, so that only the receiver falls back.
+Without this patch, the reader got the same data again and again, here
+65 MB more than once in 120 seconds:
+
+  receiver 127.514: READ-TOTAL outcome iii-repeat-or-gap bytes 68255744 of 8388608 missing 0 twice 65650688 [...]
+  [...] took 120.0 s end: limit: still data after 120 s
+
+Fixes: 119d51e225fe ("mptcp: fallback when MPTCP opts are dropped after 1st data")
+Cc: stable@vger.kernel.org
+Signed-off-by: Chris Mason <mason@kernel.org>
+[ Shorter comments, also in struct mptcp_subflow_context. No timer
+  arming when a probe is skipped: "mptcp: arm the rtx timer if a push
+  leaves data behind" already does it. Commit message: the first repeat
+  is still delivered, and a peer that loses its options for a while only
+  is now reset + how the issue was found, and its symptoms. Count the
+  reset in MPTCP_MIB_FALLBACKFAILED. Drop the segment if the push resets
+  the subflow, update comments, and commit message: the zero window probe
+  whose DSS is removed. ]
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+Link: https://patch.msgid.link/20261209-net-mptcp-misc-fixes-7-4-rc8-v1-8-60e7d20d3bb6@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 95c616c962fb8c342eff12a4be56ae7ec4eb61c1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/mptcp/mib.h      |  2 +-
+ net/mptcp/options.c  | 16 ++++++++++------
+ net/mptcp/protocol.c | 21 ++++++++++++++++++++-
+ net/mptcp/protocol.h |  2 +-
+ 4 files changed, 32 insertions(+), 9 deletions(-)
+
+diff --git a/net/mptcp/mib.h b/net/mptcp/mib.h
+index 812218b5ed2bf..4246e67cca49d 100644
+--- a/net/mptcp/mib.h
++++ b/net/mptcp/mib.h
+@@ -86,7 +86,7 @@ enum linux_mptcp_mib_field {
+ 	MPTCP_MIB_MD5SIGFALLBACK,	/* Conflicting TCP option enabled */
+ 	MPTCP_MIB_DSSFALLBACK,		/* Bad or missing DSS */
+ 	MPTCP_MIB_SIMULTCONNFALLBACK,	/* Simultaneous connect */
+-	MPTCP_MIB_FALLBACKFAILED,	/* Can't fallback due to msk status */
++	MPTCP_MIB_FALLBACKFAILED,	/* Can't fallback: msk/subflow status */
+ 	MPTCP_MIB_WINPROBE,		/* MPTCP-level zero window probe */
+ 	__MPTCP_MIB_MAX
+ };
+diff --git a/net/mptcp/options.c b/net/mptcp/options.c
+index c7e73f353c560..fb6f6a1b09f89 100644
+--- a/net/mptcp/options.c
++++ b/net/mptcp/options.c
+@@ -1268,6 +1268,12 @@ bool mptcp_incoming_options(struct sock *sk, struct sk_buff *skb)
+ 	if (!check_fully_established(msk, sk, subflow, skb, &mp_opt))
+ 		return sk->sk_state != TCP_CLOSE;
+ 
++	/* MPTCP opt acking the old data, not an infinite map: no fallback */
++	if (unlikely(subflow->old_data_pending) && mp_opt.suboptions &&
++	    !(mp_opt.use_map && !mp_opt.data_len) &&
++	    !before(TCP_SKB_CB(skb)->ack_seq, subflow->old_data_end))
++		subflow->old_data_pending = 0;
++
+ 	if (unlikely(mp_opt.suboptions != OPTION_MPTCP_DSS)) {
+ 		if ((mp_opt.suboptions & OPTION_MPTCP_FASTCLOSE) &&
+ 		    READ_ONCE(msk->local_key) == mp_opt.rcvr_key) {
+@@ -1315,12 +1321,6 @@ bool mptcp_incoming_options(struct sock *sk, struct sk_buff *skb)
+ 			return true;
+ 	}
+ 
+-	/* DSS acking the old data, not an infinite map: no peer fallback */
+-	if (unlikely(subflow->old_data_pending) &&
+-	    !(mp_opt.use_map && !mp_opt.data_len) &&
+-	    !before(TCP_SKB_CB(skb)->ack_seq, subflow->old_data_end))
+-		subflow->old_data_pending = 0;
+-
+ 	/* we can't wait for recvmsg() to update the ack_seq, otherwise
+ 	 * monodirectional flows will stuck
+ 	 */
+@@ -1341,6 +1341,10 @@ bool mptcp_incoming_options(struct sock *sk, struct sk_buff *skb)
+ 		return true;
+ 	}
+ 
++	/* the push from ack_update_msk() can reset the subflow */
++	if (unlikely(sk->sk_state == TCP_CLOSE))
++		return false;
++
+ 	mpext = skb_ext_add(skb, SKB_EXT_MPTCP);
+ 	if (!mpext)
+ 		return false;
+diff --git a/net/mptcp/protocol.c b/net/mptcp/protocol.c
+index 3146a127e5c86..98f1dfdeef276 100644
+--- a/net/mptcp/protocol.c
++++ b/net/mptcp/protocol.c
+@@ -1320,6 +1320,7 @@ static int mptcp_sendmsg_frag(struct sock *sk, struct sock *ssk,
+ 			      struct mptcp_data_frag *dfrag,
+ 			      struct mptcp_sendmsg_info *info)
+ {
++	struct mptcp_subflow_context *subflow = mptcp_subflow_ctx(ssk);
+ 	u64 data_seq = dfrag->data_seq + info->sent;
+ 	int offset = dfrag->offset + info->sent;
+ 	struct mptcp_sock *msk = mptcp_sk(sk);
+@@ -1409,11 +1410,29 @@ static int mptcp_sendmsg_frag(struct sock *sk, struct sock *ssk,
+ 			return 0;
+ 		}
+ 
++		/* a new probe would move old_data_end: one at a time */
++		if (!tcp_rtx_queue_empty(ssk)) {
++			tcp_remove_empty_skb(ssk);
++			return 0;
++		}
++
+ 		zero_window_probe = true;
+ 		data_seq = snd_una - 1;
+ 		copy = 1;
+ 	}
+ 
++	/* old data acked without MPTCP opts: the peer may have fallen back */
++	if (unlikely(before64(data_seq, msk->snd_nxt) &&
++		     subflow->old_data_pending &&
++		     !before(tcp_sk(ssk)->snd_una, subflow->old_data_end))) {
++		tcp_remove_empty_skb(ssk);
++		MPTCP_INC_STATS(sock_net(ssk), MPTCP_MIB_FALLBACKFAILED);
++		subflow->reset_transient = 0;
++		subflow->reset_reason = MPTCP_RST_EMIDDLEBOX;
++		mptcp_subflow_reset(ssk);
++		return -EAGAIN;
++	}
++
+ 	copy = min_t(size_t, copy, info->limit - info->sent);
+ 	if (!sk_wmem_schedule(ssk, copy)) {
+ 		tcp_remove_empty_skb(ssk);
+@@ -1436,7 +1455,7 @@ static int mptcp_sendmsg_frag(struct sock *sk, struct sock *ssk,
+ 	TCP_SKB_CB(skb)->end_seq += copy;
+ 	tcp_skb_pcount_set(skb, 0);
+ 
+-	/* old data mapped again: no fallback until acked with a DSS */
++	/* old data mapped again: no fallback until acked with MPTCP opts */
+ 	if (unlikely(before64(data_seq, msk->snd_nxt))) {
+ 		mptcp_subflow_ctx(ssk)->old_data_end = tcp_sk(ssk)->write_seq;
+ 		mptcp_subflow_ctx(ssk)->old_data_pending = 1;
+diff --git a/net/mptcp/protocol.h b/net/mptcp/protocol.h
+index 8ed9a70b346ff..fa3b8024a2e27 100644
+--- a/net/mptcp/protocol.h
++++ b/net/mptcp/protocol.h
+@@ -586,7 +586,7 @@ struct mptcp_subflow_context {
+ 		is_mptfo : 1,	    /* subflow is doing TFO */
+ 		mpc_drop : 1,	    /* the MPC option has been dropped in a rtx */
+ 		resetting : 1,	    /* subflow is resetting */
+-		old_data_pending : 1, /* old_data_end not acked with a DSS */
++		old_data_pending : 1, /* old data not acked with MPTCP opts */
+ 		__unused : 8;
+ 	bool	data_avail;
+ 	bool	scheduled;
+-- 
+2.47.3
+

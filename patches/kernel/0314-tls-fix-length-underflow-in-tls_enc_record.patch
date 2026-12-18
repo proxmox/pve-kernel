@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Wed, 9 Dec 2026 14:42:27 -0500
+Subject: [PATCH] tls: fix length underflow in tls_enc_record()
+
+The software fallback for TLS offload can panic the host if a record is
+too short for its IV and tag.
+
+tls_enc_record() subtracts their sizes from the record length without
+checking that they fit.  A length of 20, for example, becomes 65532, and
+the cipher runs past the end of the packet.  Lengths that are too long
+are already trimmed to the packet.
+
+TLS never builds a record that short.  But if a send() from before TLS is
+still under way, its data can end up between the records, and be mistaken
+for one.
+
+The fix used here is to drop packets whose record is too short.
+
+Found by LLM code inspection, and confirmed with LLM generated
+reproducers, which use a module that emulates TLS offload on veth.  Fixed
+by LLM, and tested with the reproducers and existing kernel selftests.
+
+Fixes: e8f69799810c ("net/tls: Add generic NIC offload infrastructure")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Reviewed-by: Sabrina Dubroca <sd@queasysnail.net>
+Link: https://patch.msgid.link/20261209193735.17030-1-mason@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 4ad0bfe9eb2d89fe40f23ab09fa4d3a7d85810b3)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/tls/tls_device_fallback.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/net/tls/tls_device_fallback.c b/net/tls/tls_device_fallback.c
+index d3c72f509baa5..6e7ba417eda59 100644
+--- a/net/tls/tls_device_fallback.c
++++ b/net/tls/tls_device_fallback.c
+@@ -66,6 +66,8 @@ static int tls_enc_record(struct aead_request *aead_req,
+ 		return 0;
+ 
+ 	len = buf[4] | (buf[3] << 8);
++	if (len < cipher_desc->iv + cipher_desc->tag)
++		return -EINVAL;
+ 	len -= cipher_desc->iv;
+ 
+ 	tls_make_aad(aad, len - cipher_desc->tag, (char *)&rcd_sn, buf[0], prot);
+-- 
+2.47.3
+

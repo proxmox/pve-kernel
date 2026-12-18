@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Wed, 9 Dec 2026 13:28:51 +0100
+Subject: [PATCH] mptcp: close a subflow reset for a bad mapping
+
+An MPTCP socket can stay in the ESTABLISHED state after MPTCP has reset
+its only subflow because of data with no valid mapping, and recv() and
+send() then block with no error.
+
+If data arrives with no valid mapping and a fallback to TCP is not
+possible, subflow_check_data_avail() resets the subflow: it moves the
+TCP socket to TCP_CLOSE with tcp_set_state() and sends a RST. The MPTCP
+worker then has to close the subflow in __mptcp_close_subflow(), and
+closing the last subflow starts a timer that moves the MPTCP socket to
+TCP_CLOSE. But the worker only calls that function if the bit
+MPTCP_WORK_CLOSE_SUBFLOW is set, and this reset neither sets the bit nor
+schedules the worker.
+
+The fix used here is to call subflow_sched_work_if_closed() after the
+reset, which sets the bit and schedules the worker. This also covers
+the reset done after a bad checksum, when MP_FAIL cannot be used.
+
+This issue has been found with the help of an LLM, and reproduced in a
+VM, with the reproducer shared with the original version of this patch,
+and with a new Packetdrill test: data without DSS while the fallback is
+not possible, here because of out-of-order data at the MPTCP level.
+Without this patch, the subflow was reset, but the MPTCP socket stayed
+established, with no subflow: read() returned EAGAIN and send() timed
+out, for good:
+
+  dss_drop_ooo_reset_server.pkt:30: runtime error in read call: Expected errno 107 (Transport endpoint is not connected) but got 11 (Resource temporarily unavailable)
+
+Fixes: 40947e13997a ("mptcp: schedule worker when subflow is closed")
+Cc: stable@vger.kernel.org
+Signed-off-by: Chris Mason <mason@kernel.org>
+[ Add a Fixes tag. Commit message: how the issue was found, and its
+  symptoms. ]
+Reviewed-by: Geliang Tang <geliang@kernel.org>
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+Link: https://patch.msgid.link/20261209-net-mptcp-misc-fixes-7-4-rc8-v1-5-60e7d20d3bb6@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 41cded202ca5568228236a121af8b3a2e3899565)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/mptcp/subflow.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/net/mptcp/subflow.c b/net/mptcp/subflow.c
+index 0cfee67d50d96..c1a37b76f4fc7 100644
+--- a/net/mptcp/subflow.c
++++ b/net/mptcp/subflow.c
+@@ -1497,8 +1497,8 @@ static bool subflow_check_data_avail(struct sock *ssk)
+ 		}
+ 
+ 		if (!mptcp_try_fallback(ssk, MPTCP_MIB_DSSFALLBACK)) {
+-			/* fatal protocol error, close the socket.
+-			 * subflow_error_report() will introduce the appropriate barriers
++			/* fatal protocol error, reset the subflow and let the
++			 * worker close it
+ 			 */
+ 			subflow->reset_transient = 0;
+ 			subflow->reset_reason = status == MAPPING_NODSS ?
+@@ -1512,6 +1512,7 @@ static bool subflow_check_data_avail(struct sock *ssk)
+ 				sk_eat_skb(ssk, skb);
+ 			mptcp_send_active_reset_reason(ssk);
+ 			WRITE_ONCE(subflow->data_avail, false);
++			subflow_sched_work_if_closed(msk, ssk);
+ 			return false;
+ 		}
+ 	}
+-- 
+2.47.3
+

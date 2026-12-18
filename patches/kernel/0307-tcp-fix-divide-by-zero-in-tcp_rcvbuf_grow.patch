@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eric Dumazet <edumazet@kernel.org>
+Date: Wed, 16 Dec 2026 13:36:15 +0100
+Subject: [PATCH] tcp: fix divide by zero in tcp_rcvbuf_grow()
+
+Manas reported a divide error in tcp_rcvbuf_grow():
+
+  Oops: divide error: 0000 [#1] SMP DEBUG_PAGEALLOC KASAN NOPTI
+  RIP: 0010:tcp_rcv_space_adjust+0x352/0x9e0
+  tcp_recvmsg_locked+0x1c72/0x2e70
+  tcp_recvmsg+0x28f/0x780
+
+tcp_rcvbuf_grow() divides by the previous tp->rcvq_space.space value,
+which can be zero. tcp_init_buffer_space() initializes it to
+min3(rcv_ssthresh, rcv_wnd, TCP_INIT_CWND * advmss), and rcv_wnd can be
+zero at that point, for instance when TCP_REPAIR_WINDOW was used on a
+socket in SYN_SENT state.
+
+The first recvmsg() copying data after an RTT sample then crashes.
+tcp_data_queue_ofo() calls tcp_rcvbuf_grow() too, so the same division
+can be reached from softirq context.
+
+When there is no previous sample, assume the sender doubles its rate,
+instead of dividing by zero.
+
+The report does not state how the issue was discovered. It came with
+a C reproducer (connect() with the SYN-ACK held off by a socket filter,
+TCP_REPAIR_ON, TCP_REPAIR_WINDOW with rcv_wnd == 0, TCP_REPAIR_OFF_NO_WP,
+then send/read 48000 bytes) which needs CAP_NET_ADMIN in the netns and
+no kernel modification. The reproducer kills an unpatched guest at the
+first read() and runs to completion with this patch.
+
+Fixes: c3916ad9320e ("tcp: smoother receiver autotuning")
+Reported-by: Manas <manas@hacktron.ai>
+Signed-off-by: Eric Dumazet <edumazet@kernel.org>
+Link: https://patch.msgid.link/20261216123615.208371-1-edumazet@kernel.org
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 484e57d2728ce26614e362891e2567e84245eab3)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/tcp_input.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
+index 9536719dcaa63..c3cf5f57ce12d 100644
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -936,9 +936,12 @@ void tcp_rcvbuf_grow(struct sock *sk, u32 newval)
+ 		 * but will avoid sk_rcvbuf inflation and poor cache use.
+ 		 */
+ 		grow = div_u64((u64)rcvwin * rtt_us, rtt_threshold);
+-	} else {
++	} else if (likely(oldval)) {
+ 		/* slow start: allow the sender to double its rate. */
+ 		grow = div_u64(((u64)rcvwin << 1) * (newval - oldval), oldval);
++	} else {
++		/* No prior sample (zero initial window): assume doubling. */
++		grow = (u64)rcvwin << 1;
+ 	}
+ 	rcvwin += grow;
+ 
+-- 
+2.47.3
+

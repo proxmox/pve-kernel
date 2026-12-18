@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Paul Moses <p@1g4.org>
+Date: Thu, 10 Dec 2026 06:28:17 +0000
+Subject: [PATCH] tcp: clear inherited congestion-control state for a cloned
+ child
+
+tcp_create_openreq_child() copies icsk_ca_priv and icsk_ca_initialized
+from the listener. tcp_ca_openreq_child() can select a different CA
+for the child without clearing either field. If the child uses CDG,
+tcp_cdg_init() allocates a new gradients array but leaves the copied
+tail index in place. That index can be outside the new array.
+
+Reset icsk_ca_initialized on the child. When the route or listener
+supplies the CA, clear icsk_ca_priv before tcp_set_ca_state().
+tcp_assign_congestion_control() already clears it on the default path.
+
+Fixes: 81164413ad09 ("net: tcp: add per route congestion control")
+Reported-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://lore.kernel.org/netdev/DNASOXUN4KAE.1IJL3LGF4E1DO@gmail.com/
+Cc: stable@vger.kernel.org
+Signed-off-by: Paul Moses <p@1g4.org>
+Link: https://patch.msgid.link/049c3f562da4c96fc919ce3d738927a260222402.1796812457.git.p@1g4.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit fb4241541b310b2f08c207a705e8aa6bc24b6194)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/tcp_minisocks.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/net/ipv4/tcp_minisocks.c b/net/ipv4/tcp_minisocks.c
+index 802b8f56d8b3d..823288e90d415 100644
+--- a/net/ipv4/tcp_minisocks.c
++++ b/net/ipv4/tcp_minisocks.c
+@@ -502,6 +502,8 @@ void tcp_ca_openreq_child(struct sock *sk, const struct dst_entry *dst)
+ 	u32 ca_key = dst_metric(dst, RTAX_CC_ALGO);
+ 	bool ca_got_dst = false;
+ 
++	icsk->icsk_ca_initialized = 0;
++
+ 	if (ca_key != TCP_CA_UNSPEC) {
+ 		const struct tcp_congestion_ops *ca;
+ 
+@@ -520,6 +522,8 @@ void tcp_ca_openreq_child(struct sock *sk, const struct dst_entry *dst)
+ 	    (!icsk->icsk_ca_setsockopt ||
+ 	     !bpf_try_module_get(icsk->icsk_ca_ops, icsk->icsk_ca_ops->owner)))
+ 		tcp_assign_congestion_control(sk);
++	else
++		memset(icsk->icsk_ca_priv, 0, sizeof(icsk->icsk_ca_priv));
+ 
+ 	tcp_set_ca_state(sk, TCP_CA_Open);
+ }
+-- 
+2.47.3
+

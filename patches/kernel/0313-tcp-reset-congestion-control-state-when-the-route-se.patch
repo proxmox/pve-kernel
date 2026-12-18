@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Paul Moses <p@1g4.org>
+Date: Thu, 10 Dec 2026 06:28:12 +0000
+Subject: [PATCH] tcp: reset congestion-control state when the route selects a
+ new CA
+
+tcp_ca_dst_init() drops the reference to the old CA and installs the
+route's CA without calling the old release callback or clearing
+icsk_ca_priv. If icsk_ca_initialized is set, tcp_init_transfer()
+skips initialization of the new CA. When the route selects CDG,
+tcp_cdg_release() can then free a pointer CDG never allocated.
+
+Run tcp_cleanup_congestion_control() and clear icsk_ca_priv before
+installing different ops. If the route selects the current ops, drop
+only the extra reference and keep the socket's state.
+
+Fixes: 81164413ad09 ("net: tcp: add per route congestion control")
+Reported-by: Alexei Starovoitov <ast@kernel.org>
+Link: https://lore.kernel.org/netdev/DNASOXUN4KAE.1IJL3LGF4E1DO@gmail.com/
+Cc: stable@vger.kernel.org
+Signed-off-by: Paul Moses <p@1g4.org>
+Link: https://patch.msgid.link/c583fcda07822f6e409c30747cda78289ac48ea0.1796812457.git.p@1g4.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 3935b9d12fdc64bc09b683e6fc8a81f8f3efe717)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/tcp_output.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/net/ipv4/tcp_output.c b/net/ipv4/tcp_output.c
+index 7eb4c3da4f9b8..3f8874c22ef8a 100644
+--- a/net/ipv4/tcp_output.c
++++ b/net/ipv4/tcp_output.c
+@@ -4080,9 +4080,15 @@ static void tcp_ca_dst_init(struct sock *sk, const struct dst_entry *dst)
+ 	rcu_read_lock();
+ 	ca = tcp_ca_find_key(ca_key);
+ 	if (likely(ca && bpf_try_module_get(ca, ca->owner))) {
+-		bpf_module_put(icsk->icsk_ca_ops, icsk->icsk_ca_ops->owner);
++		if (ca == icsk->icsk_ca_ops) {
++			bpf_module_put(ca, ca->owner);
++		} else {
++			tcp_cleanup_congestion_control(sk);
++			memset(icsk->icsk_ca_priv, 0,
++			       sizeof(icsk->icsk_ca_priv));
++			WRITE_ONCE(icsk->icsk_ca_ops, ca);
++		}
+ 		icsk->icsk_ca_dst_locked = tcp_ca_dst_locked(dst);
+-		WRITE_ONCE(icsk->icsk_ca_ops, ca);
+ 	}
+ 	rcu_read_unlock();
+ }
+-- 
+2.47.3
+

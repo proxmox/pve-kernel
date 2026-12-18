@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Fri, 11 Dec 2026 12:42:55 -0500
+Subject: [PATCH] tcp: fall back to a copy at the folio refcount limit
+
+nvme-tcp corrupts data on disk when writing a page that has reached the
+folio refcount limit.
+
+TCP can't take a reference on such a page, so sendmsg(MSG_SPLICE_PAGES)
+fails with -EFAULT, even though a copy would work. nvme-tcp then gives
+up in the middle of a PDU, and the target takes the next PDUs for the
+rest of the data. Other senders, such as iscsi_tcp and libceph, drop the
+connection.
+
+skb_splice_from_iter() has no socket to allocate from or wait on, so the
+fix used here is to switch to TCP's existing copy path. Zerocopy TLS
+offload still gets the error, which it needs to limit its own page
+references.
+
+nvme-tcp mishandles other send errors the same way, and that needs a
+separate fix.
+
+Found by LLM code inspection, and confirmed with LLM generated
+reproducers on an unmodified kernel. Fixed by LLM, and tested with
+the reproducers and existing kernel selftests.
+
+Fixes: 7cdb6670b716 ("net: skbuff: limit folio refcount when splicing pages into skbs")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Acked-by: Christoph Hellwig <hch@lst.de>
+Link: https://patch.msgid.link/20261211172730.32051-1-mason@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 165445225ae26ecacad0f43845006d4ac35f57ab)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/tcp.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/net/ipv4/tcp.c b/net/ipv4/tcp.c
+index 97a2f1d6f10f3..2f53626d51444 100644
+--- a/net/ipv4/tcp.c
++++ b/net/ipv4/tcp.c
+@@ -1383,6 +1383,14 @@ int tcp_sendmsg_locked(struct sock *sk, struct msghdr *msg, size_t size)
+ 					tcp_mark_push(tp, skb);
+ 					goto new_segment;
+ 				}
++				/* TLS offload needs the error to limit its own
++				 * page references.
++				 */
++				if (err == -EFAULT &&
++				    !(flags & MSG_SENDPAGE_DECRYPTED)) {
++					zc = 0;
++					continue;
++				}
+ 				goto do_error;
+ 			}
+ 			copy = err;
+-- 
+2.47.3
+

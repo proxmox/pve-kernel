@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Wed, 9 Dec 2026 13:28:47 +0100
+Subject: [PATCH] mptcp: arm the rtx timer if a push leaves data behind
+
+In a memory shortage, send() on an idle MPTCP socket can succeed but
+leave its data unsent, and the connection stays stalled after the
+shortage has ended.
+
+send() puts its data in the write queue of the MPTCP socket, and the
+push to a subflow leaves the data there if the memory charge to the
+subflow is refused or no skb can be allocated. A push that leaves data
+in the write queue has to be tried again, on the acknowledgment of data
+in flight or from the handler of the MPTCP retransmission (rtx) timer.
+But __mptcp_push_pending() and __mptcp_subflow_push_pending() arm that
+timer only if they have pushed data, so with no data in flight and no
+timer pending, the data waits for another event, such as the next
+send().
+
+The fix used here is to also arm the timer, in both functions, if unsent
+data is left in the write queue.
+
+This does not help a socket that has fallen back to TCP, as its rtx
+timer is disabled since commit e2ab913f68c7 ("mptcp: do not reschedule
+the RTX timer for fallback sockets"). A later fix will avoid a refused
+charge in this case, but not a failed skb allocation.
+
+This issue has been found with the help of an LLM, and reproduced in a
+VM, with the reproducer shared with the original version of this patch,
+with fault injection: one skb allocation made to fail during a send().
+Without this patch, the data accepted by this send() was only sent with
+the next one, 60 seconds later here:
+
+  3.007 s: CLIENT send() of 1,000 bytes returned 1000. Allocations that were made to fail in it: 1
+  [...]
+  63.008 s: CLIENT the second send(), of 100 bytes, returned 100
+  63.008 s: SERVER has 1200 bytes
+  RESULT-FAILSLAB [...] the_1000_bytes_at_the_server_at=never [...]
+  [...] arrived_before_the_second_send=no [...]
+
+Fixes: 2ea6190f42d0 ("mptcp: schedule rtx timer only after pushing data")
+Cc: stable@vger.kernel.org
+Signed-off-by: Chris Mason <mason@kernel.org>
+[ Shorter comment. Commit message: sockets that fell back to TCP are not
+  covered + how the issue was found, and its symptoms. ]
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+Link: https://patch.msgid.link/20261209-net-mptcp-misc-fixes-7-4-rc8-v1-1-60e7d20d3bb6@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 29a4a1f948e9b0e59f450c33523ab34e160b71b4)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/mptcp/protocol.c | 17 ++++++++---------
+ 1 file changed, 8 insertions(+), 9 deletions(-)
+
+diff --git a/net/mptcp/protocol.c b/net/mptcp/protocol.c
+index 0340500cef9fb..bf7e2c5b1402b 100644
+--- a/net/mptcp/protocol.c
++++ b/net/mptcp/protocol.c
+@@ -1723,14 +1723,11 @@ void __mptcp_push_pending(struct sock *sk, unsigned int flags)
+ 	if (ssk)
+ 		mptcp_push_release(ssk, &info);
+ 
+-	/* Avoid scheduling the rtx timer if no data has been pushed; the timer
+-	 * will be updated on positive acks by __mptcp_cleanup_una().
+-	 */
+-	if (copied) {
+-		if (!mptcp_rtx_timer_pending(sk))
+-			mptcp_reset_rtx_timer(sk);
++	/* also retry later if unsent data is left: no ack may trigger it */
++	if ((copied || mptcp_send_head(sk)) && !mptcp_rtx_timer_pending(sk))
++		mptcp_reset_rtx_timer(sk);
++	if (copied)
+ 		mptcp_check_send_data_fin(sk);
+-	}
+ }
+ 
+ static void __mptcp_subflow_push_pending(struct sock *sk, struct sock *ssk, bool first)
+@@ -1792,13 +1789,15 @@ static void __mptcp_subflow_push_pending(struct sock *sk, struct sock *ssk, bool
+ 	if (copied) {
+ 		tcp_push(ssk, 0, info.mss_now, tcp_sk(ssk)->nonagle,
+ 			 info.size_goal);
+-		if (!mptcp_rtx_timer_pending(sk))
+-			mptcp_reset_rtx_timer(sk);
+ 
+ 		if (msk->snd_data_fin_enable &&
+ 		    msk->snd_nxt + 1 == msk->write_seq)
+ 			mptcp_schedule_work(sk);
+ 	}
++
++	/* see __mptcp_push_pending() */
++	if ((copied || mptcp_send_head(sk)) && !mptcp_rtx_timer_pending(sk))
++		mptcp_reset_rtx_timer(sk);
+ }
+ 
+ static int mptcp_disconnect(struct sock *sk, int flags);
+-- 
+2.47.3
+
