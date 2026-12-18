@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dickson Wu <dickson.wu@certik.com>
+Date: Wed, 9 Dec 2026 14:13:33 +0000
+Subject: [PATCH] net/sched: protect indev name lookup with RCU
+
+Flower filter changes can run without RTNL. tcf_change_indev() calls
+__dev_get_by_name(), which walks the netdevice name hash without RCU.
+Concurrent alternate-name removal can free a hash node while the lookup
+still follows it. An unprivileged user can trigger this from a user and
+network namespace and crash the kernel with a general protection fault.
+
+Flower chain template notifications can also run without RTNL. Their
+dump path calls fl_dump_key(), which uses __dev_get_by_index() and then
+copies the device name without RCU protection. Concurrent device
+unregistration can free a device while that path walks the index hash
+or copies its name. A concurrent rename can also change dev->name in
+place while the dump copies it, even when RCU keeps the device alive.
+
+Look up the input device under RCU and copy its ifindex before leaving
+the read-side critical section. The fw and u32 callers can also use
+the RCU-protected lookup while they hold RTNL. In fl_dump_key(), look
+up the device by index under RCU, snapshot its name with
+netdev_copy_name() under the rename seqlock, and put that copy into the
+netlink message before leaving the read-side critical section. Export
+netdev_copy_name() so cls_flower also links when built as a module.
+
+A reproducer is available on request.
+
+Fixes: 92149190067d ("net: sched: flower: set unlocked flag for flower proto ops")
+Signed-off-by: Dickson Wu <dickson.wu@certik.com>
+Link: https://patch.msgid.link/20261210-sched-flower-indev-v2c-v2-1-8ca0f8d95d1d@certik.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 8781069abd894082f13ec5e17aafd776347b52f2)
+[TL: replace EXPORT_IPV6_MOD_GPL(netdev_copy_name) with
+ EXPORT_SYMBOL_GPL in 7.0]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/net/pkt_cls.h  | 10 +++++++---
+ net/core/dev.c         |  2 +-
+ net/sched/cls_flower.c | 12 ++++++++++--
+ 3 files changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/include/net/pkt_cls.h b/include/net/pkt_cls.h
+index 7f0c422307f45..eec0c0e3b375b 100644
+--- a/include/net/pkt_cls.h
++++ b/include/net/pkt_cls.h
+@@ -570,19 +570,23 @@ tcf_change_indev(struct net *net, struct nlattr *indev_tlv,
+ {
+ 	char indev[IFNAMSIZ];
+ 	struct net_device *dev;
++	int ifindex;
+ 
+ 	if (nla_strscpy(indev, indev_tlv, IFNAMSIZ) < 0) {
+ 		NL_SET_ERR_MSG_ATTR(extack, indev_tlv,
+ 				    "Interface name too long");
+ 		return -EINVAL;
+ 	}
+-	dev = __dev_get_by_name(net, indev);
+-	if (!dev) {
++	rcu_read_lock();
++	dev = dev_get_by_name_rcu(net, indev);
++	ifindex = dev ? dev->ifindex : -ENODEV;
++	rcu_read_unlock();
++	if (ifindex < 0) {
+ 		NL_SET_ERR_MSG_ATTR(extack, indev_tlv,
+ 				    "Network device not found");
+ 		return -ENODEV;
+ 	}
+-	return dev->ifindex;
++	return ifindex;
+ }
+ 
+ static inline bool
+diff --git a/net/core/dev.c b/net/core/dev.c
+index ba6aaae27f8c5..f170bd9b51743 100644
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -1206,7 +1206,7 @@ void netdev_copy_name(struct net_device *dev, char *name)
+ 		strscpy(name, dev->name, IFNAMSIZ);
+ 	} while (read_seqretry(&netdev_rename_lock, seq));
+ }
+-EXPORT_IPV6_MOD_GPL(netdev_copy_name);
++EXPORT_SYMBOL_GPL(netdev_copy_name);
+ 
+ /**
+  *	netdev_get_name - get a netdevice name, knowing its ifindex.
+diff --git a/net/sched/cls_flower.c b/net/sched/cls_flower.c
+index e2fef75c3f1dd..7ddb97d4ede86 100644
+--- a/net/sched/cls_flower.c
++++ b/net/sched/cls_flower.c
+@@ -3452,9 +3452,17 @@ static int fl_dump_key(struct sk_buff *skb, struct net *net,
+ {
+ 	if (mask->meta.ingress_ifindex) {
+ 		struct net_device *dev;
++		char name[IFNAMSIZ];
++		int err = 0;
+ 
+-		dev = __dev_get_by_index(net, key->meta.ingress_ifindex);
+-		if (dev && nla_put_string(skb, TCA_FLOWER_INDEV, dev->name))
++		rcu_read_lock();
++		dev = dev_get_by_index_rcu(net, key->meta.ingress_ifindex);
++		if (dev) {
++			netdev_copy_name(dev, name);
++			err = nla_put_string(skb, TCA_FLOWER_INDEV, name);
++		}
++		rcu_read_unlock();
++		if (err)
+ 			goto nla_put_failure;
+ 	}
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kyuwon Cho <kyuwon.cho@skku.edu>
+Date: Sun, 6 Dec 2026 13:46:07 +0900
+Subject: [PATCH] macvlan: reset conntrack on broadcast delivery
+
+macvlan_broadcast_one() forwards received broadcast and multicast
+traffic to macvlan devices. Receive-side flooding passes a mode mask,
+so bridge-mode receive clones take the same non-local path as private,
+VEPA, and passthru clones. Only bridge-mode transmit flooding takes the
+local __dev_forward_skb() path, which scrubs the skb.
+
+The source-MAC receive path can also hand the original skb to
+macvlan_broadcast_one(). In every non-local case, an unconfirmed
+conntrack entry attached by tc act_ct can remain shared with another
+delivery. Concurrent netfilter processing may then reallocate or free
+conntrack extensions while another skb accesses them.
+
+Reset conntrack state on every non-local broadcast delivery before
+passing the skb to the macvlan device.
+
+Fixes: b57dc7c13ea9 ("net/sched: Introduce action ct")
+Reviewed-by: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Tested-by: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Signed-off-by: Kyuwon Cho <kyuwon.cho@skku.edu>
+Link: https://patch.msgid.link/179650126445.3819839.1650251654907234826@skku.edu
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 035e8551018552be3eb2fd78c886a0f09d24363e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/macvlan.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/net/macvlan.c b/drivers/net/macvlan.c
+index 8dc14249a622c..e319373454f4e 100644
+--- a/drivers/net/macvlan.c
++++ b/drivers/net/macvlan.c
+@@ -237,6 +237,7 @@ static int macvlan_broadcast_one(struct sk_buff *skb,
+ 	if (local)
+ 		return __dev_forward_skb(dev, skb);
+ 
++	nf_reset_ct(skb);
+ 	skb->dev = dev;
+ 	if (ether_addr_equal_64bits(eth->h_dest, dev->broadcast))
+ 		skb->pkt_type = PACKET_BROADCAST;
+-- 
+2.47.3
+

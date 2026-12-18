@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ido Schimmel <idosch@nvidia.com>
+Date: Tue, 8 Dec 2026 09:06:00 +0200
+Subject: [PATCH] ipmr: Fix use-after-free when resolving queued packets
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+UDP early demux attaches the socket's cached dst to the skb without
+taking a reference. Such a dst is only valid in the current RCU
+read-side critical section.
+
+When a multicast packet does not match an MFC entry, ip_mr_input()
+queues it (or a clone of it) on the unresolved queue of the (S, G) until
+user space installs a matching entry or the unresolved entry expires. If
+the socket is closed in the meantime, the dst is freed and when the
+entry is later resolved the queued packets are forwarded with a dangling
+dst, resulting in a use-after-free [1].
+
+Unlike in ip6mr, the dst cannot simply be dropped before queueing the
+packet as ip_mr_forward() uses it to identify looped back packets.
+
+Fix by taking a reference on the dst before queueing the packet and drop
+the packet if this fails. Do it before taking the unresolved queue lock
+since it is a global lock and we want to avoid doing unnecessary work
+while holding it. This also avoids creating an unresolved entry and
+notifying user space about a packet that is going to be dropped.
+
+[1]
+BUG: KASAN: slab-use-after-free in skb_dst_force.isra.0 (include/linux/rcuref.h:87 include/net/dst.h:311 include/net/dst.h:327)
+Write of size 4 at addr ffff88800b852080 by task d5-ipmr-noref/328
+
+Call Trace:
+<TASK>
+[...]
+skb_dst_force.isra.0 (include/linux/rcuref.h:87 include/net/dst.h:311 include/net/dst.h:327)
+__sock_queue_rcv_skb (net/core/sock.c:512)
+sock_queue_rcv_skb_reason (net/core/sock.c:535 net/core/sock.c:526)
+ipmr_cache_report (include/net/sock.h:2553 net/ipv4/ipmr.c:1154)
+ipmr_prepare_xmit (net/ipv4/ipmr.c:1949)
+ipmr_queue_fwd_xmit.isra.0 (net/ipv4/ipmr.c:2016)
+ip_mr_forward (net/ipv4/ipmr.c:2182)
+ipmr_cache_resolve (net/ipv4/ipmr.c:1063)
+ipmr_mfc_add (net/ipv4/ipmr.c:1341)
+ip_mroute_setsockopt (net/ipv4/ipmr.c:1550)
+[...]
+
+Freed by task 0:
+[...]
+kmem_cache_free (include/linux/kasan.h:239 mm/slub.c:2780 mm/slub.c:6637 mm/slub.c:6764)
+dst_destroy (net/core/dst.c:122)
+rcu_do_batch (kernel/rcu/tree.c:2650)
+rcu_core (kernel/rcu/tree.c:2919)
+handle_softirqs (kernel/softirq.c:669)
+[...]
+
+Fixes: d24406c85d12 ("udp: call dst_hold_safe() in udp_sk_rx_set_dst()")
+Cc: stable@vger.kernel.org
+Reported-by: Özgün Kültekin <ozgunkultekin@gmail.com>
+Signed-off-by: Ido Schimmel <idosch@nvidia.com>
+Reviewed-by: Xuanqiang Luo <luoxuanqiang@kylinos.cn>
+Link: https://patch.msgid.link/20261208070600.821420-1-idosch@nvidia.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 091fd658d7b2db6de0536e994f9ad76f1dc40731)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv4/ipmr.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/net/ipv4/ipmr.c b/net/ipv4/ipmr.c
+index c15a98c9596fe..ee7b3bae36581 100644
+--- a/net/ipv4/ipmr.c
++++ b/net/ipv4/ipmr.c
+@@ -1159,6 +1159,11 @@ static int ipmr_cache_unresolved(struct mr_table *mrt, vifi_t vifi,
+ 	bool found = false;
+ 	int err;
+ 
++	if (!skb_dst_force(skb)) {
++		kfree_skb(skb);
++		return -EINVAL;
++	}
++
+ 	spin_lock_bh(&mfc_unres_lock);
+ 
+ 	if (!check_net(net)) {
+-- 
+2.47.3
+

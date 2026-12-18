@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tung Nguyen <tung.quang.nguyen@est.tech>
+Date: Tue, 15 Dec 2026 14:23:08 +0700
+Subject: [PATCH] tipc: fix memory leak in tipc_node_xmit()
+
+The following memory leak can occur, as identified during code inspection:
+
+tipc_node_xmit()
+ tipc_link_xmit(le->link, list, &xmitq)
+  ...
+  _skb = skb_clone(skb, GFP_ATOMIC);
+  if (!_skb) {
+   ...
+   __skb_queue_purge(list);
+   return -ENOBUFS;
+  }
+
+tipc_link_xmit() purges list but does not purge xmitq. tipc_node_xmit() does not
+purge xmitq either, resulting in a memory leak.
+
+Fix this issue by purging xmitq in tipc_node_xmit() when tipc_link_xmit()
+returns -ENOBUFS.
+
+Fixes: af9b028e270f ("tipc: make media xmit call outside node spinlock context")
+Signed-off-by: Tung Nguyen <tung.quang.nguyen@est.tech>
+Link: https://patch.msgid.link/20261215072335.137323-1-tung.quang.nguyen@est.tech
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit f1dc90163e7e78033f1b37a8a331f4c98a42c829)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/tipc/node.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/net/tipc/node.c b/net/tipc/node.c
+index 66ef6d08a3118..f5fc6b02f813a 100644
+--- a/net/tipc/node.c
++++ b/net/tipc/node.c
+@@ -1747,10 +1747,13 @@ int tipc_node_xmit(struct net *net, struct sk_buff_head *list,
+ 	spin_unlock_bh(&le->lock);
+ 	tipc_node_read_unlock(n);
+ 
+-	if (unlikely(rc == -ENOBUFS))
++	if (unlikely(rc == -ENOBUFS)) {
++		if (!skb_queue_empty(&xmitq))
++			__skb_queue_purge(&xmitq);
+ 		tipc_node_link_down(n, bearer_id, false);
+-	else
++	} else {
+ 		tipc_bearer_xmit(net, bearer_id, &xmitq, &le->maddr, n);
++	}
+ 
+ 	tipc_node_put(n);
+ 
+-- 
+2.47.3
+

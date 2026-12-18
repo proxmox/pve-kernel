@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bj=C3=B6rn=20T=C3=B6pel?= <bjorn@kernel.org>
+Date: Thu, 10 Dec 2026 08:52:26 +0100
+Subject: [PATCH] xsk: Keep the shared info of zero-copy buffers in kernel
+ memory
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A multi-buffer packet received in zero copy keeps its shared info, the
+fragment list and its count, in the tailroom of the UMEM chunk of its
+head. Userspace may write the UMEM at any time. A forged page, offset
+and length of a fragment make xdp_copy_frags_from_zc() copy kernel
+memory at an address userspace picks into an skb, and
+bpf_xdp_frags_increase_tail() clear memory there. A forged count makes
+the next fragment land up to 4 KB past the chunk. This needs
+CAP_NET_RAW in the user namespace of the netns, a zero-copy device and
+a socket bound with XDP_USE_SG.
+
+Keep the shared info in the buffer pool, which outlives its buffers and
+the queues that point to it. One shared info per pool is enough, as a
+pool builds one multi-buffer packet at a time. Buffers carry a flag for
+this, set again on every reuse, as drivers may clear it. A free no
+longer resets the fragment count, as the pool may be building another
+packet by then. The first fragment of a packet sets it.
+
+Multi-buffer pools keep the tailroom they reserved. Handing it to the
+device changes buffer sizes, which is left for net-next.
+
+A backport needs the first patch of this series.
+
+Found by an AI code review agent, in its review of another series. Not
+triggered at runtime.
+
+Suggested-by: Maciej Fijalkowski <maciej.fijalkowski@intel.com>
+Fixes: 24ea50127ecf ("xsk: support mbuf on ZC RX")
+Reviewed-by: Maciej Fijalkowski <maciej.fijalkowski@intel.com>
+Acked-by: Dragos Tatulea <dtatulea@nvidia.com>
+Reviewed-by: Jason Xing <kerneljasonxing@gmail.com>
+Signed-off-by: Björn Töpel <bjorn@kernel.org>
+Link: https://patch.msgid.link/20261210075229.2611142-5-bjorn@kernel.org
+Acked-by: Magnus Karlsson <magnus.karlsson@intel.com>
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 4c75f44bd87dce430dbf9a987318f0817a6ddfce)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/net/xdp.h           | 13 +++++++++++++
+ include/net/xdp_sock_drv.h  |  8 +++++---
+ include/net/xsk_buff_pool.h |  2 ++
+ net/xdp/xsk_buff_pool.c     | 13 +++++++++++--
+ 4 files changed, 31 insertions(+), 5 deletions(-)
+
+diff --git a/include/net/xdp.h b/include/net/xdp.h
+index 07231adfb5f82..d0269a995b16e 100644
+--- a/include/net/xdp.h
++++ b/include/net/xdp.h
+@@ -65,6 +65,10 @@ struct xdp_rxq_info {
+ 	u32 reg_state;
+ 	struct xdp_mem_info mem;
+ 	u32 frag_size;
++	/* Shared info of buffers with %XDP_FLAGS_SINFO_EXT, in the XSk buffer
++	 * pool, set by xsk_pool_set_rxq_info().
++	 */
++	struct skb_shared_info *ext_sinfo;
+ } ____cacheline_aligned; /* perf critical, avoid false-sharing */
+ 
+ struct xdp_txq_info {
+@@ -81,6 +85,12 @@ enum xdp_buff_flags {
+ 	 * XDP program is not attached.
+ 	 */
+ 	XDP_FLAGS_FRAGS_UNREADABLE	= BIT(2),
++	/* The shared info lives in &xdp_rxq_info.ext_sinfo, not at the end of
++	 * the frame, as userspace may write the frame. The pool builds one
++	 * such buffer at a time, so a consumer that uses the shared info
++	 * later must copy what it needs.
++	 */
++	XDP_FLAGS_SINFO_EXT		= BIT(3),
+ };
+ 
+ struct xdp_buff {
+@@ -189,6 +199,9 @@ xdp_prepare_buff(struct xdp_buff *xdp, unsigned char *hard_start,
+ static inline struct skb_shared_info *
+ xdp_get_shared_info_from_buff(const struct xdp_buff *xdp)
+ {
++	if (xdp->flags & XDP_FLAGS_SINFO_EXT)
++		return READ_ONCE(xdp->rxq)->ext_sinfo;
++
+ 	return (struct skb_shared_info *)xdp_data_hard_end(xdp);
+ }
+ 
+diff --git a/include/net/xdp_sock_drv.h b/include/net/xdp_sock_drv.h
+index a40ad3f90f13c..4026d6eaa72f1 100644
+--- a/include/net/xdp_sock_drv.h
++++ b/include/net/xdp_sock_drv.h
+@@ -152,7 +152,6 @@ static inline void xsk_buff_free(struct xdp_buff *xdp)
+ 		xp_free(pos);
+ 	}
+ 
+-	xdp_get_shared_info_from_buff(xdp)->nr_frags = 0;
+ 	xdp_buff_clear_frags_flag(xdp);
+ out:
+ 	xp_free(xskb);
+@@ -226,8 +225,11 @@ static inline void xsk_buff_set_size(struct xdp_buff *xdp, u32 size)
+ 	xdp->data = xdp->data_hard_start + XDP_PACKET_HEADROOM;
+ 	xdp->data_meta = xdp->data;
+ 	xdp->data_end = xdp->data + size;
+-	/* Frags flag is cleared when the frags of a head are released */
+-	xdp->flags &= XDP_FLAGS_HAS_FRAGS;
++	/* Frags flag is cleared when the frags of a head are released. The
++	 * shared info stays in the pool, see xp_set_rxq_info(), also for a
++	 * buffer whose flags a driver cleared.
++	 */
++	xdp->flags = (xdp->flags & XDP_FLAGS_HAS_FRAGS) | XDP_FLAGS_SINFO_EXT;
+ }
+ 
+ static inline dma_addr_t xsk_buff_raw_get_dma(struct xsk_buff_pool *pool,
+diff --git a/include/net/xsk_buff_pool.h b/include/net/xsk_buff_pool.h
+index bc6f25e4b2ef7..4c37c065acb07 100644
+--- a/include/net/xsk_buff_pool.h
++++ b/include/net/xsk_buff_pool.h
+@@ -96,6 +96,8 @@ struct xsk_buff_pool {
+ 	 * destructor callback.
+ 	 */
+ 	spinlock_t cq_prod_lock;
++	/* Own cache lines, as zero-copy multi-buffer Rx writes it per packet */
++	struct skb_shared_info sinfo ____cacheline_aligned_in_smp;
+ 	struct xdp_buff_xsk *free_heads[];
+ };
+ 
+diff --git a/net/xdp/xsk_buff_pool.c b/net/xdp/xsk_buff_pool.c
+index ce3da0d97c42b..d0c6605ee718c 100644
+--- a/net/xdp/xsk_buff_pool.c
++++ b/net/xdp/xsk_buff_pool.c
+@@ -107,6 +107,7 @@ struct xsk_buff_pool *xp_create_and_assign_umem(struct xdp_sock *xs,
+ 		xskb = &pool->heads[i];
+ 		xskb->pool = pool;
+ 		xskb->xdp.frame_sz = umem->chunk_size - umem->headroom;
++		xskb->xdp.flags = XDP_FLAGS_SINFO_EXT;
+ 		INIT_LIST_HEAD(&xskb->list_node);
+ 		if (pool->unaligned)
+ 			pool->free_heads[i] = xskb;
+@@ -125,8 +126,15 @@ void xp_set_rxq_info(struct xsk_buff_pool *pool, struct xdp_rxq_info *rxq)
+ {
+ 	u32 i;
+ 
++	/* Userspace may write the UMEM, so keep the shared info in the
++	 * pool. A NAPI may still run on the buffers, so publish the shared
++	 * info first.
++	 */
++	rxq->ext_sinfo = &pool->sinfo;
++	/* Pairs with READ_ONCE(xdp->rxq) in xdp_get_shared_info_from_buff() */
++	smp_wmb();
+ 	for (i = 0; i < pool->heads_cnt; i++)
+-		pool->heads[i].xdp.rxq = rxq;
++		WRITE_ONCE(pool->heads[i].xdp.rxq, rxq);
+ }
+ EXPORT_SYMBOL(xp_set_rxq_info);
+ 
+@@ -626,7 +634,8 @@ struct xdp_buff *xp_alloc(struct xsk_buff_pool *pool)
+ 
+ 	xskb->xdp.data = xskb->xdp.data_hard_start + XDP_PACKET_HEADROOM;
+ 	xskb->xdp.data_meta = xskb->xdp.data;
+-	xskb->xdp.flags &= XDP_FLAGS_HAS_FRAGS;
++	xskb->xdp.flags = (xskb->xdp.flags & XDP_FLAGS_HAS_FRAGS) |
++			  XDP_FLAGS_SINFO_EXT;
+ 
+ 	if (pool->dev)
+ 		xp_dma_sync_for_device(pool, xskb->dma, pool->frame_len);
+-- 
+2.47.3
+

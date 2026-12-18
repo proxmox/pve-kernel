@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sasha Levin <sashal@kernel.org>
+Date: Tue, 8 Dec 2026 21:07:43 -0500
+Subject: [PATCH] ipv6: ioam6: skip inline insertion when the payload would not
+ fit
+
+Since commit 741d069aa488 ("net/ipv6: Drop HBH for BIG TCP on TX side")
+and commit 81be30c1f5f2 ("net/ipv6: Drop HBH for BIG TCP on RX side"),
+BIG TCP packets no longer start with a Hop-by-Hop header. ioam6_output()
+used to skip them in inline mode because of that header. Now it inserts
+the IOAM option into them, and ioam6_do_inline() stores
+skb->len - sizeof(struct ipv6hdr) in the 16-bit payload_len, which wraps
+for anything over 64K.
+
+Software GSO rewrites payload_len per segment, but when the aggregate is
+handed over unsegmented, as on veth, the receiver trusts the wrapped
+value and trims the packet to it. With gso_max_size 185000 on a veth
+pair between two namespaces and an inline IOAM route on the sender, a
+64 MiB TCP transfer doesn't finish in 30 seconds and the sender keeps
+retransmitting. With either setting alone it finishes right away.
+
+Skip inline insertion when the resulting payload would not fit in
+payload_len, the same way we skip packets that already have a Hop-by-Hop
+header. This also covers packets just under 64K that the IOAM option
+would push over.
+
+Fixes: 741d069aa488 ("net/ipv6: Drop HBH for BIG TCP on TX side")
+Fixes: 81be30c1f5f2 ("net/ipv6: Drop HBH for BIG TCP on RX side")
+Cc: stable@vger.kernel.org
+Signed-off-by: Sasha Levin <sashal@kernel.org>
+Reviewed-by: Willem de Bruijn <willemb@google.com>
+Reviewed-by: Justin Iurman <justin.iurman@gmail.com>
+Link: https://patch.msgid.link/20261209020744.3733546-1-sashal@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit d473c03dba772d3e88a4f522dea2e954adaace0a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/ipv6/ioam6_iptunnel.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/net/ipv6/ioam6_iptunnel.c b/net/ipv6/ioam6_iptunnel.c
+index cfb2c41634a0b..6465e76317238 100644
+--- a/net/ipv6/ioam6_iptunnel.c
++++ b/net/ipv6/ioam6_iptunnel.c
+@@ -371,8 +371,12 @@ static int ioam6_output(struct net *net, struct sock *sk, struct sk_buff *skb)
+ 	switch (ilwt->mode) {
+ 	case IOAM6_IPTUNNEL_MODE_INLINE:
+ do_inline:
+-		/* Direct insertion - if there is no Hop-by-Hop yet */
+-		if (ipv6_hdr(skb)->nexthdr == NEXTHDR_HOP)
++		/* Direct insertion - if there is no Hop-by-Hop yet and the
++		 * payload length still fits in the IPv6 header
++		 */
++		if (ipv6_hdr(skb)->nexthdr == NEXTHDR_HOP ||
++		    skb->len - sizeof(struct ipv6hdr) +
++		    ipv6_optlen(&ilwt->tuninfo.eh) > IPV6_MAXPLEN)
+ 			goto out;
+ 
+ 		err = ioam6_do_inline(net, skb, &ilwt->tuninfo, dst);
+-- 
+2.47.3
+

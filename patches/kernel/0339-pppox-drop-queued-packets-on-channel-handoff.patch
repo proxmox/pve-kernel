@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nicolas Dichtel <nicolas.dichtel@6wind.com>
+Date: Tue, 8 Dec 2026 14:43:25 +0100
+Subject: [PATCH] pppox: drop queued packets on channel handoff
+
+Commit 92c1bf630abf ("pppox: drain queued packets on channel handoff")
+added a synchronize_net() call to PPPIOCGCHAN, so that the receive paths
+that observed the old state finish queueing their packets before the queue
+is drained.
+
+PPPIOCGCHAN is issued once per session by PPP daemons, so each session
+setup now waits for a full RCU grace period. With accel-ppp, the PPPoE
+session setup rate drops from ~1100 to ~250 sessions per second, and the
+latency of pppox_ioctl() goes from a few microseconds to 4-8 ms. L2TP is
+affected as well: the setup rate of an LNS is more than halved.
+
+The regression was triggered in CI testing by a PPPoE performance test
+(accel-ppp server in a VM using ConnectX-6 VFs, bngblaster client) on an
+unmodified kernel. It was validated by reverting 92c1bf630abf, which
+restores the v7.2 setup rate, and by measuring the latency of pppox_ioctl()
+while PPPoE sessions are being set up:
+
+  bpftrace -e 'kprobe:pppox_ioctl { @s[tid] = nsecs }
+    kretprobe:pppox_ioctl /@s[tid]/ {
+      @us = hist((nsecs - @s[tid]) / 1000); delete(@s[tid]); }'
+
+Waiting for a grace period only for the lockless receive paths is not an
+option, as PPPoE is going to receive packets without serialization as well,
+once its __sk_receive_skb() call is removed.
+
+Purging the queue right away is not enough either: a receive path that
+observed the old state can still queue packets after the purge. Instead,
+defer the work to an RCU callback, so that PPPIOCGCHAN does not block: on
+the PPPOX_BOUND transition, take a reference on the socket and queue an RCU
+callback with call_rcu(). Once the receive paths that observed the old
+state are done, the callback purges the receive queue and releases the
+socket.
+
+The queued packets are dropped rather than delivered to generic PPP, as the
+callback runs in softirq context and cannot serialize with the
+unregistration of the channel. These packets are early PPP control frames,
+which the peer retransmits. Before the faulty commit, they were not
+delivered either: they stayed in the queue until the socket was destroyed.
+
+Only PPPoE allows reconnecting a socket that was bound. A callback queued
+for the previous binding must not purge the queue of the new session, which
+is readable, and the rcu_head cannot be reused while the callback is
+pending. Thus, pppoe_connect() waits for a pending callback before
+connecting the socket again. This is rare, as it requires a reconnection
+before the callback runs. As a result, the rcu_head is free on each
+PPPOX_BOUND transition. The callback clears purge_pending with a release
+store, so that the rcu_head is seen as released before it is queued again.
+Nothing is done when PPPIOCGCHAN is issued on an already bound socket, such
+as a PPTP one, which is bound by bind(). pppox_exit() waits for the pending
+callbacks.
+
+This fix was tested against the reproducer: the PPPoE setup rate goes from
+~250 to ~1070 sessions per second, and the L2TP (LNS) setup rate from ~270
+to ~710 sessions per second. The pppoe.sh and pppol2tp.sh selftests also
+pass.
+
+Fixes: 92c1bf630abf ("pppox: drain queued packets on channel handoff")
+Cc: stable@vger.kernel.org
+Signed-off-by: Nicolas Dichtel <nicolas.dichtel@6wind.com>
+Link: https://patch.msgid.link/20261208134359.4028549-1-nicolas.dichtel@6wind.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit a6beb9999c18f98613e49465ff52132969d5f5e1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ppp/pppoe.c  |  2 ++
+ drivers/net/ppp/pppox.c  | 48 +++++++++++++++++++++++++++++++---------
+ include/linux/if_pppox.h |  4 ++++
+ 3 files changed, 43 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/net/ppp/pppoe.c b/drivers/net/ppp/pppoe.c
+index 6392ec24c8b90..4723461da2405 100644
+--- a/drivers/net/ppp/pppoe.c
++++ b/drivers/net/ppp/pppoe.c
+@@ -674,6 +674,8 @@ static int pppoe_connect(struct socket *sock, struct sockaddr_unsized *uservaddr
+ 
+ 	/* Re-bind in session stage only */
+ 	if (stage_session(sp->sa_addr.pppoe.sid)) {
++		pppox_wait_purge(po);
++
+ 		error = -ENODEV;
+ 		net = sock_net(sk);
+ 		dev = dev_get_by_name(net, sp->sa_addr.pppoe.dev);
+diff --git a/drivers/net/ppp/pppox.c b/drivers/net/ppp/pppox.c
+index 61b3453469dce..27f5fe2455577 100644
+--- a/drivers/net/ppp/pppox.c
++++ b/drivers/net/ppp/pppox.c
+@@ -64,6 +64,32 @@ EXPORT_SYMBOL(register_pppox_proto);
+ EXPORT_SYMBOL(unregister_pppox_proto);
+ EXPORT_SYMBOL(pppox_unbind_sock);
+ 
++static void pppox_purge_rcv_queue(struct rcu_head *head)
++{
++	struct pppox_sock *po = container_of(head, struct pppox_sock,
++					     purge_rcu);
++	struct sock *sk = &po->sk;
++
++	skb_queue_purge(&sk->sk_receive_queue);
++	/* Pairs with smp_load_acquire() in pppox_wait_purge(): the rcu_head
++	 * must be seen as released before it is queued again.
++	 */
++	smp_store_release(&po->purge_pending, false);
++	sock_put(sk);
++}
++
++/* Called with the socket lock held, before a socket that may have been bound
++ * is connected again, so that the purge of a previous binding does not drop
++ * the packets of the new session.
++ */
++void pppox_wait_purge(struct pppox_sock *po)
++{
++	/* Pairs with smp_store_release() in pppox_purge_rcv_queue(). */
++	if (smp_load_acquire(&po->purge_pending))
++		rcu_barrier();
++}
++EXPORT_SYMBOL(pppox_wait_purge);
++
+ int pppox_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
+ {
+ 	struct sock *sk = sock->sk;
+@@ -74,7 +100,6 @@ int pppox_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
+ 
+ 	switch (cmd) {
+ 	case PPPIOCGCHAN: {
+-		struct sk_buff *skb;
+ 		int index;
+ 
+ 		rc = -ENOTCONN;
+@@ -91,18 +116,17 @@ int pppox_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
+ 		 * generic PPP; pppd then attaches the returned channel to
+ 		 * /dev/ppp.
+ 		 */
++		if (sk->sk_state & PPPOX_BOUND)
++			break;
+ 		sk->sk_state |= PPPOX_BOUND;
+-		/* Let lockless receive paths finish queueing against the old
+-		 * state.
++		/* A bound socket is no longer readable: drop the packets
++		 * queued before the handoff, once the receive paths that
++		 * observed the old state are done. Do not wait for them here:
++		 * this ioctl is issued for each session setup.
+ 		 */
+-		synchronize_net();
+-		/* Drain packets queued before the handoff because a bound
+-		 * socket is no longer readable.
+-		 */
+-		while ((skb = skb_dequeue(&sk->sk_receive_queue))) {
+-			skb_orphan(skb);
+-			ppp_input(&po->chan, skb);
+-		}
++		WRITE_ONCE(po->purge_pending, true);
++		sock_hold(sk);
++		call_rcu(&po->purge_rcu, pppox_purge_rcv_queue);
+ 		break;
+ 	}
+ 	default:
+@@ -164,6 +188,8 @@ static int __init pppox_init(void)
+ static void __exit pppox_exit(void)
+ {
+ 	sock_unregister(PF_PPPOX);
++	/* Wait for pending pppox_purge_rcv_queue() calls. */
++	rcu_barrier();
+ }
+ 
+ module_init(pppox_init);
+diff --git a/include/linux/if_pppox.h b/include/linux/if_pppox.h
+index db45d6f1c4f49..c43070134b950 100644
+--- a/include/linux/if_pppox.h
++++ b/include/linux/if_pppox.h
+@@ -49,6 +49,9 @@ struct pppox_sock {
+ 		struct pptp_opt  pptp;
+ 	} proto;
+ 	__be16			num;
++	/* Purge of the receive queue after the PPPOX_BOUND transition */
++	struct rcu_head		purge_rcu;
++	bool			purge_pending;
+ };
+ #define pppoe_dev	proto.pppoe.dev
+ #define pppoe_ifindex	proto.pppoe.ifindex
+@@ -77,6 +80,7 @@ struct pppox_proto {
+ extern int register_pppox_proto(int proto_num, const struct pppox_proto *pp);
+ extern void unregister_pppox_proto(int proto_num);
+ extern void pppox_unbind_sock(struct sock *sk);/* delete ppp-channel binding */
++void pppox_wait_purge(struct pppox_sock *po);
+ extern int pppox_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg);
+ extern int pppox_compat_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg);
+ 
+-- 
+2.47.3
+

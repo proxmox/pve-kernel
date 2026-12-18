@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Date: Fri, 4 Dec 2026 10:23:45 -0500
+Subject: [PATCH] macsec: drop the conntrack entry of delivered clones to fix a
+ double free
+
+When validation is not strict, macsec delivers a clone of a frame that
+has no SecTAG, or a SecTAG with an unknown SCI, to each macsec device on
+the lower device, while the original goes on up the lower device. With
+offload, multicast frames are cloned to the macsec device the same way.
+The clone keeps the original's conntrack entry. That entry is still
+unconfirmed if tc act_ct attached it at the lower device's ingress, or
+if the lower device is a bridge and conntrack ran on the bridge for a
+frame to the host. netfilter treats an unconfirmed entry as owned by a
+single skb: nf_ct_ext_add() moves its extension area with krealloc()
+without any locking. When RPS processes the clone on another CPU, the
+original and the clone can do this at the same time, and the old area
+is freed twice:
+
+  BUG: KASAN: double-free in krealloc_node_align_noprof+0x1c6/0x340
+  Free of addr ff11000010e24e00 by task macsec_untagged/218
+
+An unprivileged user can trigger this from a user and network
+namespace, with a macsec device set to "validate disabled": RPS can be
+enabled there for new devices through net.core.rps_default_mask, and an
+nftables "ct expectation" adds an extension on both paths.
+
+Fix this by dropping the conntrack entry of each clone.
+
+Fixes: c09440f7dcb3 ("macsec: introduce IEEE 802.1AE driver")
+Fixes: f428011b90ec ("net: macsec: support multicast/broadcast when offloading")
+Cc: stable@vger.kernel.org
+Signed-off-by: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Link: https://patch.msgid.link/20261204152345.9806-3-juanagusnicco@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 81da8512a8c6206fcf4b7e19a1ed22c38b0c25c6)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/macsec.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/net/macsec.c b/drivers/net/macsec.c
+index e60ab7d653754..d2d9ba3d08211 100644
+--- a/drivers/net/macsec.c
++++ b/drivers/net/macsec.c
+@@ -1085,6 +1085,7 @@ static enum rx_handler_result handle_not_macsec(struct sk_buff *skb)
+ 				if (!nskb)
+ 					break;
+ 
++				nf_reset_ct(nskb);
+ 				nskb->dev = ndev;
+ 				eth_skb_pkt_type(nskb, ndev);
+ 
+@@ -1116,6 +1117,7 @@ static enum rx_handler_result handle_not_macsec(struct sk_buff *skb)
+ 		if (!nskb)
+ 			break;
+ 
++		nf_reset_ct(nskb);
+ 		nskb->dev = ndev;
+ 
+ 		if (__netif_rx(nskb) == NET_RX_SUCCESS) {
+@@ -1359,6 +1361,7 @@ static rx_handler_result_t macsec_handle_frame(struct sk_buff **pskb)
+ 		if (!nskb)
+ 			break;
+ 
++		nf_reset_ct(nskb);
+ 		macsec_reset_skb(nskb, macsec->secy.netdev);
+ 
+ 		ret = __netif_rx(nskb);
+-- 
+2.47.3
+

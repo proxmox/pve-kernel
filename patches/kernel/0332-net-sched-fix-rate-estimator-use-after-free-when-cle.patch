@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiming Shi <bestswngs@gmail.com>
+Date: Tue, 8 Dec 2026 09:12:31 -0800
+Subject: [PATCH] net/sched: fix rate estimator use-after-free when clearing
+ NOLOCK
+
+qdisc_create() sets up the TCA_RATE estimator before qdisc_graft() runs.
+When a lockless qdisc with per-CPU stats (such as pfifo_fast) is
+attached under a locked classful parent, gen_new_estimator() saves
+sch->cpu_bstats in est->cpu_bstats and arms est->timer, after which
+qdisc_graft() calls qdisc_clear_nolock() and frees sch->cpu_bstats.
+
+Creating the dangling estimator needs CAP_NET_ADMIN in a user/network
+namespace:
+
+  tc qdisc add dev lo root handle 1: prio
+  tc qdisc add dev lo parent 1:1 estimator 250msec 500msec pfifo_fast
+
+est_timer() then reads the freed per-CPU stats on every tick. Because
+per-CPU memory is not KASAN-instrumented, those reads stay silent until
+a freed dynamic per-CPU chunk is reclaimed and unmapped, at which point
+est_timer() faults in softirq context:
+
+  BUG: unable to handle page fault for address: ffffe8ffffa5dbc0
+  Oops: Oops: 0000 [#1] SMP KASAN NOPTI
+  RIP: 0010:gnet_stats_add_basic (net/core/gen_stats.c:139 net/core/gen_stats.c:160)
+  Call Trace:
+   <IRQ>
+   est_fetch_counters (net/core/gen_estimator.c:69)
+   est_timer (net/core/gen_estimator.c:83)
+   call_timer_fn (kernel/time/timer.c:1749)
+   __run_timers (kernel/time/timer.c:1800 kernel/time/timer.c:2375)
+   run_timer_softirq (kernel/time/timer.c:2387)
+   handle_softirqs (kernel/softirq.c:669)
+   __irq_exit_rcu (kernel/softirq.c:786)
+   sysvec_apic_timer_interrupt (arch/x86/kernel/apic/apic.c:1062)
+   </IRQ>
+  Kernel panic - not syncing: Fatal exception in interrupt
+
+Pass the parent qdisc to qdisc_create() and clear NOLOCK right after
+qdisc_alloc(), so gen_new_estimator() sees sch->cpu_bstats as NULL and
+falls back to &sch->bstats. Keep the check in qdisc_graft() for stable
+trees predating commit bc50835e83f6 ("net: sched: Disallow replacing of
+child qdisc from one parent to another").
+
+Found with an LLM-assisted code review (also reported earlier by Cen
+Zhang) and reproduced in QEMU on an unmodified kernel. Tested with the
+reproducer in QEMU; tdc selftests were not run.
+
+Fixes: 8a53e616de29 ("net: sched: when clearing NOLOCK, clear TCQ_F_CPUSTATS, too")
+Reported-by: Cen Zhang (Microsoft) <cenzhang@linux.microsoft.com>
+Link: https://lore.kernel.org/netdev/20261030030453.31928-1-cenzhang@linux.microsoft.com/
+Cc: stable@vger.kernel.org
+Signed-off-by: Weiming Shi <bestswngs@gmail.com>
+Link: https://patch.msgid.link/20261208171230.2285426-2-bestswngs@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 870e839194aea76533bed416cefc83355aaa0d39)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/sched/sch_api.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/net/sched/sch_api.c b/net/sched/sch_api.c
+index 00a1cd9fcc97c..b5de0f559a98c 100644
+--- a/net/sched/sch_api.c
++++ b/net/sched/sch_api.c
+@@ -1269,7 +1269,7 @@ static int qdisc_block_indexes_set(struct Qdisc *sch, struct nlattr **tca,
+ 
+ static struct Qdisc *qdisc_create(struct net_device *dev,
+ 				  struct netdev_queue *dev_queue,
+-				  u32 parent, u32 handle,
++				  struct Qdisc *p, u32 parent, u32 handle,
+ 				  struct nlattr **tca, int *errp,
+ 				  struct netlink_ext_ack *extack)
+ {
+@@ -1293,6 +1293,8 @@ static struct Qdisc *qdisc_create(struct net_device *dev,
+ 	}
+ 
+ 	sch->parent = parent;
++	if (p && (sch->flags & TCQ_F_NOLOCK) && !(p->flags & TCQ_F_NOLOCK))
++		qdisc_clear_nolock(sch);
+ 
+ 	if (handle == TC_H_INGRESS) {
+ 		if (!(sch->flags & TCQ_F_INGRESS)) {
+@@ -1759,7 +1761,7 @@ static int __tc_modify_qdisc(struct sk_buff *skb, struct nlmsghdr *n,
+ create_n_graft2:
+ 	if (clid == TC_H_INGRESS) {
+ 		if (dev_ingress_queue(dev)) {
+-			q = qdisc_create(dev, dev_ingress_queue(dev),
++			q = qdisc_create(dev, dev_ingress_queue(dev), NULL,
+ 					 tcm->tcm_parent, tcm->tcm_parent,
+ 					 tca, &err, extack);
+ 		} else {
+@@ -1776,7 +1778,7 @@ static int __tc_modify_qdisc(struct sk_buff *skb, struct nlmsghdr *n,
+ 		else
+ 			dev_queue = netdev_get_tx_queue(dev, 0);
+ 
+-		q = qdisc_create(dev, dev_queue,
++		q = qdisc_create(dev, dev_queue, p,
+ 				 tcm->tcm_parent, tcm->tcm_handle,
+ 				 tca, &err, extack);
+ 	}
+-- 
+2.47.3
+

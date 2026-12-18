@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Date: Fri, 4 Dec 2026 10:23:44 -0500
+Subject: [PATCH] macvlan: drop the conntrack entry of source-mode clones to
+ fix a double free
+
+macvlan_forward_source_one() hands a clone of each frame from a listed
+source address to a source-mode macvlan device, while the original goes
+on up the lower device. The clone keeps the original's conntrack entry.
+That entry is still unconfirmed if tc act_ct attached it at the lower
+device's ingress, or if the lower device is a bridge and conntrack ran
+on the bridge for a frame to the host. netfilter treats an unconfirmed
+entry as owned by a single skb: nf_ct_ext_add() moves its extension
+area with krealloc() without any locking. When RPS processes the clone
+on another CPU, the original and the clone can do this at the same
+time, and the old area is freed twice:
+
+  BUG: KASAN: double-free in krealloc_node_align_noprof+0x1c6/0x340
+  Free of addr ff11000010c04200 by task macvlan_source_/215
+
+An unprivileged user can trigger this from a user and network
+namespace: RPS can be enabled there for new devices through
+net.core.rps_default_mask, and an nftables "ct expectation" adds an
+extension on both paths.
+
+Fix this by dropping the clone's conntrack entry, as __dev_forward_skb()
+does when macvlan forwards a frame between its own devices.
+
+Fixes: 79cf79abce71 ("macvlan: add source mode")
+Cc: stable@vger.kernel.org
+Signed-off-by: Juan Agustin Niccolini <juanagusnicco@gmail.com>
+Link: https://patch.msgid.link/20261204152345.9806-2-juanagusnicco@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 3b06e1686f150fe7dd68d44db88cb9fae805eb89)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/macvlan.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/net/macvlan.c b/drivers/net/macvlan.c
+index ce74832766a1b..8dc14249a622c 100644
+--- a/drivers/net/macvlan.c
++++ b/drivers/net/macvlan.c
+@@ -415,6 +415,7 @@ static void macvlan_forward_source_one(struct sk_buff *skb,
+ 		return;
+ 
+ 	len = nskb->len + ETH_HLEN;
++	nf_reset_ct(nskb);
+ 	nskb->dev = dev;
+ 
+ 	if (ether_addr_equal_64bits(eth_hdr(skb)->h_dest, dev->dev_addr))
+-- 
+2.47.3
+

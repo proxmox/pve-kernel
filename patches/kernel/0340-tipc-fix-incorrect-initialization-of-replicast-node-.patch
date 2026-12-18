@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tung Nguyen <tung.quang.nguyen@est.tech>
+Date: Mon, 14 Dec 2026 08:55:54 +0700
+Subject: [PATCH] tipc: fix incorrect initialization of replicast node counter
+
+The TIPC name table uses rc_dests to track the number of nodes
+available for replicast transmission. This counter is used to decide
+whether to use broadcast or replicast links when sending bulk messages.
+
+However, code inspection revealed a race between tipc_net_finalize(),
+which initializes rc_dests, and tipc_named_node_up(), which
+increments it, as illustrated below:
+
+Thread 1 (tipc_net_finalize) | Thread 2 (tipc_named_node_up)
+                             | ...
+                             | nt->rc_dests++;
+...                          |
+ tipc_named_reinit()         |
+   nt->rc_dests = 0;         |
+
+If tipc_named_reinit() (Thread 1) executes after nt->rc_dests++
+(Thread 2), the counter will be reset to zero. As a result, two
+unexpected behaviors can occur:
+
+1. User publications are sent via the broadcast link instead of the
+   replicast link:
+
+   tipc_sk_publish()
+    tipc_nametbl_publish()
+     tipc_node_broadcast()
+      if (!rc_dests && tipc_bcast_get_mode(net) != BCLINK_MODE_RCAST)
+       tipc_bcast_xmit()
+
+2. nt->rc_dests can underflow to -1 when the node goes down. As a
+   result, publications are sent via the replicast link even though no
+   replicast nodes are available:
+
+   tipc_publ_notify()
+    nt->rc_dests--;
+
+Fix this issue by removing initialization of nt->rc_dests in
+tipc_named_reinit().
+
+Fixes: cad2929dc432 ("tipc: update a binding service via broadcast")
+Cc: lkp@intel.com
+Signed-off-by: Tung Nguyen <tung.quang.nguyen@est.tech>
+Link: https://patch.msgid.link/20261214015608.87129-1-tung.quang.nguyen@est.tech
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 57f37cc793dcbf3dc40dd35493c128e2577eadd2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ net/tipc/name_distr.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/net/tipc/name_distr.c b/net/tipc/name_distr.c
+index ba4f4906e13b7..1dfe8475a75dc 100644
+--- a/net/tipc/name_distr.c
++++ b/net/tipc/name_distr.c
+@@ -415,6 +415,5 @@ void tipc_named_reinit(struct net *net)
+ 		p->sk.node = self;
+ 	list_for_each_entry_rcu(p, &nt->cluster_scope, binding_node)
+ 		p->sk.node = self;
+-	nt->rc_dests = 0;
+ 	spin_unlock_bh(&tn->nametbl_lock);
+ }
+-- 
+2.47.3
+
