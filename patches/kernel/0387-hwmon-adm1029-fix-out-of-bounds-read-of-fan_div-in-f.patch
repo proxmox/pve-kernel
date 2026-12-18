@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ayush Kumar <ayushkumar2.0ds@gmail.com>
+Date: Sat, 12 Dec 2026 01:57:51 +0530
+Subject: [PATCH] hwmon: (adm1029) fix out-of-bounds read of fan_div in
+ fan_show()
+
+fan1_min and fan2_min are fan_show() attributes with index 2 and 3,
+which fan_show() uses for data->fan[], a 4-entry array, and also for
+data->fan_div[], which has 2 entries and is the last member of
+struct adm1029_data. Every read of fan1_min or fan2_min with a fan
+reading other than 0 or 255 reads past the end of the driver's data:
+
+  UBSAN: array-index-out-of-bounds in drivers/hwmon/adm1029.c:175:20
+  index 2 is out of range for type 'u8 [2]'
+
+and computes the minimum with whatever follows the struct as its
+divisor.
+
+The minimums use the divisor of their fan: take fan_div[] modulo its
+size.
+
+Found by running the driver against random register contents with
+UBSAN enabled.
+
+Tested with the same change on Linux 6.8 against a simulated chip, with
+and without it: UBSAN stays quiet and both minimums are read back. Not
+tested on hardware.
+
+The patch was written with the help of an AI coding assistant (Claude),
+which also found the bug with a test harness that runs the driver's
+own source against simulated chips.
+
+Fixes: cae2caae7825 ("hwmon: New driver for the Analog Devices ADM1029")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ayush Kumar <ayushkumar2.0ds@gmail.com>
+Link: https://patch.msgid.link/20261211202751.72157-1-ayushkumar2.0ds@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+(cherry picked from commit da769950efffad05ea688190a8c9ac920067bb53)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/hwmon/adm1029.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/hwmon/adm1029.c b/drivers/hwmon/adm1029.c
+index 6cb0a238e059b..32635f9bfdfa7 100644
+--- a/drivers/hwmon/adm1029.c
++++ b/drivers/hwmon/adm1029.c
+@@ -169,17 +169,19 @@ fan_show(struct device *dev, struct device_attribute *devattr, char *buf)
+ {
+ 	struct sensor_device_attribute *attr = to_sensor_dev_attr(devattr);
+ 	struct adm1029_data *data = adm1029_update_device(dev);
++	/* fan1_min and fan2_min (index 2, 3) use the divisor of fan1 and fan2 */
++	int div = attr->index % ARRAY_SIZE(data->fan_div);
+ 	u16 val;
+ 
+ 	mutex_lock(&data->update_lock);
+ 	if (data->fan[attr->index] == 0 ||
+-	    (data->fan_div[attr->index] & 0xC0) == 0 ||
++	    (data->fan_div[div] & 0xC0) == 0 ||
+ 	    data->fan[attr->index] == 255) {
+ 		mutex_unlock(&data->update_lock);
+ 		return sprintf(buf, "0\n");
+ 	}
+ 
+-	val = 1880 * 120 / DIV_FROM_REG(data->fan_div[attr->index])
++	val = 1880 * 120 / DIV_FROM_REG(data->fan_div[div])
+ 	    / data->fan[attr->index];
+ 	mutex_unlock(&data->update_lock);
+ 	return sprintf(buf, "%d\n", val);
+-- 
+2.47.3
+

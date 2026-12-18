@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Minase Ray <nemu1.2500.o.o@gmail.com>
+Date: Tue, 15 Dec 2026 21:48:06 +0900
+Subject: [PATCH] hwmon: (max6639) Fix NULL pointer dereference in
+ suspend/resume
+
+The suspend and resume callbacks get their data from the driver data of
+the I2C client, but the driver never sets it. Registering the hwmon
+device only sets the driver data of the hwmon class device. Both
+callbacks therefore dereference a NULL pointer.
+
+Set the client data in probe.
+
+Found by code inspection with the help of Claude Code, which also
+drafted the fix and this message.
+The Sashiko AI review had reported the same problem before.
+
+Fixes: 4e2271ea2751 ("hwmon: (max6639) Add regulator support")
+Cc: stable@vger.kernel.org
+Link: https://lore.kernel.org/r/20260905134840.424E51F00A3D@smtp.kernel.org
+Signed-off-by: Minase Ray <nemu1.2500.o.o@gmail.com>
+Link: https://patch.msgid.link/20261215-hwmon-max6639-suspend-v1-1-a5c282e3a844@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+(cherry picked from commit 4ed2256743af12f2f2912ab38e633c01078889ac)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/hwmon/max6639.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/hwmon/max6639.c b/drivers/hwmon/max6639.c
+index dd5f4b3b128da..c2ca1231c6b52 100644
+--- a/drivers/hwmon/max6639.c
++++ b/drivers/hwmon/max6639.c
+@@ -710,6 +710,8 @@ static int max6639_probe(struct i2c_client *client)
+ 	if (!data)
+ 		return -ENOMEM;
+ 
++	i2c_set_clientdata(client, data);
++
+ 	data->regmap = devm_regmap_init_i2c(client, &max6639_regmap_config);
+ 	if (IS_ERR(data->regmap))
+ 		return dev_err_probe(dev,
+-- 
+2.47.3
+

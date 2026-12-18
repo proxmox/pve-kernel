@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Syh-Xiong <1850029304@qq.com>
+Date: Tue, 15 Dec 2026 16:54:54 +0800
+Subject: [PATCH] hwmon: (adt7462) Handle TOCTOU in fan_show()
+
+fan_show() checks data->fan[attr->index] with FAN_DATA_VALID() and then
+reads it again in FAN_PERIOD_TO_RPM(). Since adt7462_update_device()
+releases data->lock before returning, a concurrent refresh can change
+the value in between. If it becomes 0 after the check, the division in
+FAN_PERIOD_TO_RPM() causes a divide error.
+
+Copying the value into a plain local variable is not sufficient: the
+compiler may still reload data->fan[attr->index], and the unsynchronized
+accesses to data->fan[] and data->fan_enabled remain KCSAN data races.
+
+Use READ_ONCE() in fan_show() to take a single snapshot of
+data->fan[attr->index] and use that snapshot for both validation and
+conversion. Mark the corresponding updates to data->fan[] and
+data->fan_enabled in adt7462_update_device() with WRITE_ONCE(), and use
+READ_ONCE() in fan_enabled() to match the readers. This prevents the
+compiler from reloading or tearing the shared values and addresses the
+data races.
+
+Fixes: c0b4e3ab0c76 ("adt7462: new hwmon driver")
+Cc: stable@vger.kernel.org
+Signed-off-by: Syh-Xiong <1850029304@qq.com>
+Link: https://patch.msgid.link/tencent_A3757CA1B21FE693C44DA1C45FAE727CC805@qq.com
+[groeck: Alignment fix]
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+(cherry picked from commit 4e0acf8baf5f42b29bdbe4ef6fbc95b3a8cdb7fc)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/hwmon/adt7462.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/hwmon/adt7462.c b/drivers/hwmon/adt7462.c
+index 31cf9e3bb04f4..992a092436c84 100644
+--- a/drivers/hwmon/adt7462.c
++++ b/drivers/hwmon/adt7462.c
+@@ -695,11 +695,9 @@ static struct adt7462_data *adt7462_update_device(struct device *dev)
+ 	}
+ 
+ 	for (i = 0; i < ADT7462_FAN_COUNT; i++)
+-		data->fan[i] = adt7462_read_word_data(client,
+-						ADT7462_REG_FAN(i));
++		WRITE_ONCE(data->fan[i], adt7462_read_word_data(client, ADT7462_REG_FAN(i)));
+ 
+-	data->fan_enabled = i2c_smbus_read_byte_data(client,
+-					ADT7462_REG_FAN_ENABLE);
++	WRITE_ONCE(data->fan_enabled, i2c_smbus_read_byte_data(client, ADT7462_REG_FAN_ENABLE));
+ 
+ 	for (i = 0; i < ADT7462_PWM_COUNT; i++)
+ 		data->pwm[i] = i2c_smbus_read_byte_data(client,
+@@ -989,7 +987,7 @@ static ssize_t alarm_show(struct device *dev,
+ 
+ static int fan_enabled(struct adt7462_data *data, int fan)
+ {
+-	return data->fan_enabled & (1 << fan);
++	return READ_ONCE(data->fan_enabled) & (1 << fan);
+ }
+ 
+ static ssize_t fan_min_show(struct device *dev,
+@@ -1041,13 +1039,15 @@ static ssize_t fan_show(struct device *dev, struct device_attribute *devattr,
+ {
+ 	struct sensor_device_attribute *attr = to_sensor_dev_attr(devattr);
+ 	struct adt7462_data *data = adt7462_update_device(dev);
++	u16 fan;
+ 
++	fan = READ_ONCE(data->fan[attr->index]);
+ 	if (!fan_enabled(data, attr->index) ||
+-	    !FAN_DATA_VALID(data->fan[attr->index]))
++	    !FAN_DATA_VALID(fan))
+ 		return sprintf(buf, "0\n");
+ 
+ 	return sprintf(buf, "%d\n",
+-		       FAN_PERIOD_TO_RPM(data->fan[attr->index]));
++		       FAN_PERIOD_TO_RPM(fan));
+ }
+ 
+ static ssize_t force_pwm_max_show(struct device *dev,
+-- 
+2.47.3
+

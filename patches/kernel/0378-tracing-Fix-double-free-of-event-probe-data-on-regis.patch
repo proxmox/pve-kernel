@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kyuwon Cho <kyuwon.cho@skku.edu>
+Date: Sat, 12 Dec 2026 18:25:21 +0900
+Subject: [PATCH] tracing: Fix double free of event probe data on registration
+ failure
+
+event_enable_func() hands a newly allocated event_probe_data to
+register_ftrace_function_probe(), and event_enable_init() takes a
+reference on it for each function it maps. If the update of the probe's
+filter hash then fails, register_ftrace_function_probe() calls the free
+callback for those functions. Dropping the last reference in
+free_probe_data() removes the soft mode, puts the event reference and
+frees the data, and the error path of event_enable_func() then does all
+three a second time.
+
+Let event_enable_func() hold its own reference on the data while the
+probe is registered and drop it once the registration succeeds. A failed
+registration can then no longer release the data, and the error path
+releases it once.
+
+Link: https://patch.msgid.link/179703903735.1977124.4627732198425535429@skku.edu
+Fixes: 8d70725e452c ("ftrace: If the hash for a probe fails to update then free what was initialized")
+Signed-off-by: Kyuwon Cho <kyuwon.cho@skku.edu>
+Acked-by: Masami Hiramatsu (Google) <mhiramat@kernel.org>
+Signed-off-by: Steven Rostedt <rostedt@goodmis.org>
+(cherry picked from commit db29e94eb11396e6981f442777241dc66f65bfe2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/trace_events.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/trace/trace_events.c b/kernel/trace/trace_events.c
+index d3a6c1b3ccca3..86041ad54afc3 100644
+--- a/kernel/trace/trace_events.c
++++ b/kernel/trace/trace_events.c
+@@ -4404,6 +4404,7 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
+ 	data->enable = enable;
+ 	data->count = count;
+ 	data->file = file;
++	data->ref = 1;
+ 
+ 	ret = register_ftrace_function_probe(glob, tr, ops, data);
+ 	/*
+@@ -4413,8 +4414,10 @@ event_enable_func(struct trace_array *tr, struct ftrace_hash *hash,
+ 	 */
+ 
+ 	/* Just return zero, not the number of enabled functions */
+-	if (ret > 0)
++	if (ret > 0) {
++		data->ref--;
+ 		return 0;
++	}
+ 
+ 	kfree(data);
+ 
+-- 
+2.47.3
+

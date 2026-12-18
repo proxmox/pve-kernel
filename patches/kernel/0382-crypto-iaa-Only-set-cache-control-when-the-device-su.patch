@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fei Yu <fei.yu@intel.com>
+Date: Mon, 30 Nov 2026 15:13:27 +0800
+Subject: [PATCH] crypto: iaa - Only set cache control when the device supports
+ it
+
+iaa_crypto sets IDXD_OP_FLAG_CC in every compress, decompress and
+verify descriptor. Cache control is optional: GENCAP bit 2 (Cache
+Control Support (Memory), cache_control_mem) tells whether the device
+accepts CC=1. The IAA on Nova Lake does not advertise it (GENCAP
+0x671f00801f1411), and fails each descriptor with status 0x11 (invalid
+flags) and invalid_flags 0x100, so no request is ever offloaded:
+
+  total_comp_calls: 654612
+  total_completion_einval_errors: 654612
+
+zswap then stores every page uncompressed, which hides the failure
+apart from the error counter and a "cmp-rec" dump per request.
+
+Set IDXD_OP_FLAG_CC only when the device advertises Cache Control
+Support (Memory). The capability is read once when the IAA device is
+added, and stored in struct iaa_device. Devices that support it, such
+as the Sapphire Rapids IAA (GENCAP 0x71f10901f0105), keep the current
+behavior.
+
+Fixes: 2ec6761df889 ("crypto: iaa - Add support for deflate-iaa compression algorithm")
+Cc: stable@vger.kernel.org
+Signed-off-by: Fei Yu <fei.yu@intel.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+(cherry picked from commit ac88f4eb828a3fc03b52105f07618f674b2f9770)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/crypto/intel/iaa/iaa_crypto.h      |  3 +++
+ drivers/crypto/intel/iaa/iaa_crypto_main.c | 16 +++++++++++++---
+ 2 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/crypto/intel/iaa/iaa_crypto.h b/drivers/crypto/intel/iaa/iaa_crypto.h
+index 56985e3952637..172f28aeb2797 100644
+--- a/drivers/crypto/intel/iaa/iaa_crypto.h
++++ b/drivers/crypto/intel/iaa/iaa_crypto.h
+@@ -68,6 +68,9 @@ struct iaa_device {
+ 	struct list_head		list;
+ 	struct idxd_device		*idxd;
+ 
++	/* IDXD_OP_FLAG_CC if the device supports cache control, else 0 */
++	u32				cache_control;
++
+ 	struct iaa_device_compression_mode	*compression_modes[IAA_COMP_MODES_MAX];
+ 
+ 	int				n_wq;
+diff --git a/drivers/crypto/intel/iaa/iaa_crypto_main.c b/drivers/crypto/intel/iaa/iaa_crypto_main.c
+index cdfe00464fa36..50953beb60618 100644
+--- a/drivers/crypto/intel/iaa/iaa_crypto_main.c
++++ b/drivers/crypto/intel/iaa/iaa_crypto_main.c
+@@ -534,6 +534,14 @@ static struct iaa_device *add_iaa_device(struct idxd_device *idxd)
+ 		return NULL;
+ 
+ 	iaa_device->idxd = idxd;
++	/*
++	 * Cache control (CC=1) hints the device to allocate its writes in the
++	 * cache. It is optional: a device that does not advertise Cache Control
++	 * Support (Memory) in GENCAP fails each descriptor with CC=1 with an
++	 * invalid flags error.
++	 */
++	if (idxd->hw.gen_cap.cache_control_mem)
++		iaa_device->cache_control = IDXD_OP_FLAG_CC;
+ 
+ 	list_add_tail(&iaa_device->list, &iaa_devices);
+ 
+@@ -1160,7 +1168,7 @@ static int iaa_compress(struct crypto_tfm *tfm,	struct acomp_req *req,
+ 	desc = idxd_desc->iax_hw;
+ 
+ 	desc->flags = IDXD_OP_FLAG_CRAV | IDXD_OP_FLAG_RCR |
+-		IDXD_OP_FLAG_RD_SRC2_AECS | IDXD_OP_FLAG_CC;
++		IDXD_OP_FLAG_RD_SRC2_AECS | iaa_device->cache_control;
+ 	desc->opcode = IAX_OPCODE_COMPRESS;
+ 	desc->compr_flags = IAA_COMP_FLAGS;
+ 	desc->priv = 0;
+@@ -1313,7 +1321,8 @@ static int iaa_compress_verify(struct crypto_tfm *tfm, struct acomp_req *req,
+ 
+ 	/* Verify (optional) - decompress and check crc, suppress dest write */
+ 
+-	desc->flags = IDXD_OP_FLAG_CRAV | IDXD_OP_FLAG_RCR | IDXD_OP_FLAG_CC;
++	desc->flags = IDXD_OP_FLAG_CRAV | IDXD_OP_FLAG_RCR |
++		      iaa_device->cache_control;
+ 	desc->opcode = IAX_OPCODE_DECOMPRESS;
+ 	desc->decompr_flags = IAA_DECOMP_FLAGS | IAA_DECOMP_SUPPRESS_OUTPUT;
+ 	desc->priv = 0;
+@@ -1397,7 +1406,8 @@ static int iaa_decompress(struct crypto_tfm *tfm, struct acomp_req *req,
+ 	}
+ 	desc = idxd_desc->iax_hw;
+ 
+-	desc->flags = IDXD_OP_FLAG_CRAV | IDXD_OP_FLAG_RCR | IDXD_OP_FLAG_CC;
++	desc->flags = IDXD_OP_FLAG_CRAV | IDXD_OP_FLAG_RCR |
++		      iaa_device->cache_control;
+ 	desc->opcode = IAX_OPCODE_DECOMPRESS;
+ 	desc->max_dst_size = PAGE_SIZE;
+ 	desc->decompr_flags = IAA_DECOMP_FLAGS;
+-- 
+2.47.3
+

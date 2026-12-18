@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolai Dokutovich <ndokutovich@gmail.com>
+Date: Wed, 16 Dec 2026 01:16:43 +0300
+Subject: [PATCH] uprobes: Fix 32-bit offset truncation in
+ find_active_uprobe_speculative()
+
+find_active_uprobe_speculative() computes the probed file offset as:
+
+    offset = (loff_t)(vma_start_pgoff(vma) << PAGE_SHIFT) +
+             (bp_vaddr - vma->vm_start);
+
+The shift is performed in unsigned long before the cast to loff_t.  On
+32-bit kernels pgoff_t is 32 bits, so mapping offsets at or above 4 GiB
+lose their upper bits.  The speculative lookup then searches for a uprobe
+at the truncated offset: if a uprobe exists there in the same inode,
+handle_swbp() treats the trap as a hit for that uprobe, runs the wrong
+consumer, and emulates or single-steps the wrong saved instruction from
+uprobe->arch instead of delivering SIGTRAP (or handling a real high-offset
+uprobe).  If no uprobe exists at the truncated offset, a real high-offset
+uprobe misses the speculative path and falls back to mmap_read_lock().
+
+Use vaddr_to_offset(), which casts the page offset to loff_t before
+shifting and matches find_active_uprobe_rcu().
+
+Reproduced on a 32-bit i386 kernel with CONFIG_UPROBE_EVENTS=y: a uprobe
+is registered at file offset 0 (on a nop instruction), the file is mapped
+at offset 0 and at 4 GiB, and an int3 is executed in the 4 GiB mapping.
+Before the fix the offset-0 trace event fires and the int3 is skipped
+(child exits 42); after the fix no event fires and the child is killed by
+SIGTRAP.
+
+Link: https://lore.kernel.org/all/20261215221644.79-1-ndokutovich@gmail.com/
+
+Fixes: e0925f2dc4de ("uprobes: add speculative lockless VMA-to-inode-to-uprobe resolution")
+Signed-off-by: Nikolai Dokutovich <ndokutovich@gmail.com>
+Cc: stable@vger.kernel.org
+Signed-off-by: Masami Hiramatsu (Google) <mhiramat@kernel.org>
+(cherry picked from commit 82bfb65d8a7ce5b6c12a85a2fee694b73a9a55dc)
+[TL: adapt vma->vm_pgoff context in 7.0]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/events/uprobes.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/kernel/events/uprobes.c b/kernel/events/uprobes.c
+index 8457d6db5539d..c580fdad1729d 100644
+--- a/kernel/events/uprobes.c
++++ b/kernel/events/uprobes.c
+@@ -2477,7 +2477,7 @@ static struct uprobe *find_active_uprobe_speculative(unsigned long bp_vaddr)
+ 	if (!vm_file)
+ 		return NULL;
+ 
+-	offset = (loff_t)(vma->vm_pgoff << PAGE_SHIFT) + (bp_vaddr - vma->vm_start);
++	offset = vaddr_to_offset(vma, bp_vaddr);
+ 	uprobe = find_uprobe_rcu(vm_file->f_inode, offset);
+ 	if (!uprobe)
+ 		return NULL;
+-- 
+2.47.3
+

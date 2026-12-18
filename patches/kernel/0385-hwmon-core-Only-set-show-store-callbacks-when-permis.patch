@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Guenter Roeck <linux@roeck-us.net>
+Date: Sun, 13 Dec 2026 17:37:39 +0000
+Subject: [PATCH] hwmon: (core) Only set show/store callbacks when permissions
+ allow
+
+When generating sysfs attributes in hwmon_genattr(), the hwmon core
+unconditionally assigns both dattr->show_const and dattr->store_const
+regardless of the file mode returned by hwmon_is_visible().
+
+Sysfs and kernfs do not prevent privileged userspace from broadening
+attribute permissions via chmod (e.g., "chmod 0644" on a read-only
+attribute or "chmod 0444" on a write-only attribute). Because
+dev_sysfs_ops always provides both dev_attr_show() and dev_attr_store(),
+opening a chmod-broadened attribute succeeds, and subsequent reads or
+writes invoke hwmon_attr_show(), hwmon_attr_show_string(), or
+hwmon_attr_store(). This passes unexpected operations to drivers that do
+not expect reads on write-only attributes or writes on read-only
+attributes, and causes a NULL pointer dereference if the driver does not
+implement the corresponding ops->read, ops->read_string, or ops->write
+callback.
+
+Only populate dattr->show_const when read permissions (mode & 0444) are
+set and dattr->store_const when write permissions (mode & 0222) are set.
+Because hattr is zero-allocated, unsupported callbacks remain NULL, so
+dev_attr_show() and dev_attr_store() reject such accesses with -EIO
+without invoking hwmon callbacks, matching the behavior of standard
+DEVICE_ATTR_RO/WO attributes.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/linux-hwmon/sashiko-outbox-266975@kernel.org/
+Fixes: d560168b5d0f ("hwmon: (core) New hwmon registration API")
+Cc: stable@vger.kernel.org
+Cc: Emfox Zhou <emfox@debian.org>
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+(cherry picked from commit b52d535e548a87ccb0fe8e3c263c22d6e6b41570)
+[TL: adapt dattr->show/store field names in 7.0]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/hwmon/hwmon.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/hwmon/hwmon.c b/drivers/hwmon/hwmon.c
+index b453826f6ffa3..6a8d5d0549738 100644
+--- a/drivers/hwmon/hwmon.c
++++ b/drivers/hwmon/hwmon.c
+@@ -554,8 +554,10 @@ static struct attribute *hwmon_genattr(const void *drvdata,
+ 	hattr->ops = ops;
+ 
+ 	dattr = &hattr->dev_attr;
+-	dattr->show = is_string ? hwmon_attr_show_string : hwmon_attr_show;
+-	dattr->store = hwmon_attr_store;
++	if (mode & 0444)
++		dattr->show = is_string ? hwmon_attr_show_string : hwmon_attr_show;
++	if (mode & 0222)
++		dattr->store = hwmon_attr_store;
+ 
+ 	a = &dattr->attr;
+ 	sysfs_attr_init(a);
+-- 
+2.47.3
+

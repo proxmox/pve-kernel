@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mohamed Ahmed <mohamedahmedegypt2001@gmail.com>
+Date: Tue, 15 Dec 2026 23:32:27 +0400
+Subject: [PATCH] drm/nouveau/bar: order BAR2 WC writes before the GSP-RM flush
+ read
+
+With BAR2 mapped write-combining, both BAR2 data writes and the
+bar->flushBAR2 read in r535_bar_flush() target WC memory. Callers such
+as nv50_instobj_release() only issue wmb() before nvkm_bar_flush(),
+which orders stores against stores and does not prevent the WC flush
+read from issuing ahead of prior WC writes.
+
+Issue mb() before the flush read in r535_bar_flush() so prior BAR2
+writes drain before the read is issued.
+
+Fixes: 4ffab70118f8 ("drm/nouveau/bar: take the GSP-RM flush pointer from the BAR2 io_mapping")
+Cc: stable@vger.kernel.org
+Signed-off-by: Mohamed Ahmed <mohamedahmedegypt2001@gmail.com>
+Fixes: 5bf0257136a2 ("drm/nouveau/mmu/r535: initial support")
+Link: https://lore.kernel.org/r/20261215193227.60877-4-mohamedahmedegypt2001@gmail.com
+Reviewed-by: Dave Airlie <airlied@redhat.com>
+Signed-off-by: Dave Airlie <airlied@redhat.com>
+(cherry picked from commit 41f000256e9545e9a06aa412cc62e796953ce694)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/bar.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/bar.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/bar.c
+index 5a789a58a2c2f..fcc5cde3bcf50 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/bar.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/bar.c
+@@ -42,6 +42,10 @@ r535_bar_flush(struct nvkm_bar *bar)
+ 		return;
+ 	}
+ 
++	/* Ensure prior WC BAR2 writes leave the CPU write-combining buffers
++	 * before the WC flush read is issued. wmb() only orders stores.
++	 */
++	mb();
+ 	ioread32_native(bar->flushBAR2);
+ }
+ 
+-- 
+2.47.3
+

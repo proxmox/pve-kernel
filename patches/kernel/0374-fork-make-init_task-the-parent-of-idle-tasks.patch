@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Tue, 8 Dec 2026 16:28:03 -0500
+Subject: [PATCH] fork: make init_task the parent of idle tasks
+
+The parent of an idle task can be a stale pointer.
+
+PID 1's first thread forks the idle tasks and becomes their real_parent.
+If another thread of PID 1 calls exec, the first one exits and is freed.
+The idle tasks don't get a new parent then, because they aren't on its
+list of children. So an RCU stall warning or a BPF program can read a
+freed task_struct.
+
+The stale pointer is older than git, but nothing read it before stall
+warnings began to print the tasks of other CPUs.
+
+The fix used here is to make init_task the real_parent of idle tasks.
+
+Fixes: b637a328bd4f ("rcu: Print remote CPU's stacks in stall warnings")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Link: https://patch.msgid.link/20261208195337.14861-3-mason@kernel.org
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 7bd214a5b33382b0611077f65f6f812ae2c82cb2)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/fork.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/kernel/fork.c b/kernel/fork.c
+index cba03c4a81c19..5dec186a7edc7 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -2601,6 +2601,8 @@ struct task_struct * __init fork_idle(int cpu)
+ 	task = copy_process(&init_struct_pid, 0, cpu_to_node(cpu), &args);
+ 	if (!IS_ERR(task)) {
+ 		init_idle_pids(task);
++		/* Idle tasks never get a new parent, so use one that stays. */
++		RCU_INIT_POINTER(task->real_parent, &init_task);
+ 		init_idle(task, cpu);
+ 	}
+ 
+-- 
+2.47.3
+

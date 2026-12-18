@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ayush Kumar <ayushkumar2.0ds@gmail.com>
+Date: Sat, 12 Dec 2026 01:57:57 +0530
+Subject: [PATCH] hwmon: (lm93) fix out-of-bounds read of lm93_interval_map
+
+LM93_INTERVAL_FROM_REG() indexes lm93_interval_map[], which has 10
+entries, with a 4-bit field of the PROCHOT interval register. A value
+of 10 to 15 reads past the table, and prochot1_interval and
+prochot2_interval report whatever follows it in kernel memory:
+
+  UBSAN: array-index-out-of-bounds in drivers/hwmon/lm93.c:706:26
+  index 11 is out of range for type 'int [10]'
+
+With the register at 0xfb the two files read 1685091679 and 7105653.
+
+Report the longest interval for the values the table does not cover.
+
+Found by running the driver against random register contents with
+UBSAN enabled, and checked with the register set to 0xfb: 37200 for
+both, and no UBSAN report.
+
+Tested on Linux 6.8 with a simulated chip only, not on hardware.
+
+The patch was written with the help of an AI coding assistant (Claude),
+which also found the bug with a test harness that runs the driver's
+own source against simulated chips.
+
+Fixes: e46957edfb85 ("hwmon: Add LM93 support")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ayush Kumar <ayushkumar2.0ds@gmail.com>
+Link: https://patch.msgid.link/20261211202757.72180-1-ayushkumar2.0ds@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+(cherry picked from commit 06a514a3a8002195be545e99c5b9e9208a955e3e)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/hwmon/lm93.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/hwmon/lm93.c b/drivers/hwmon/lm93.c
+index d58a3c2a85930..3fc69d5366b58 100644
+--- a/drivers/hwmon/lm93.c
++++ b/drivers/hwmon/lm93.c
+@@ -703,7 +703,8 @@ static int lm93_interval_map[10] = {
+ 
+ static int LM93_INTERVAL_FROM_REG(u8 reg)
+ {
+-	return lm93_interval_map[reg & 0x0f];
++	return lm93_interval_map[min_t(u8, reg & 0x0f,
++				       ARRAY_SIZE(lm93_interval_map) - 1)];
+ }
+ 
+ /* round up to nearest match */
+-- 
+2.47.3
+

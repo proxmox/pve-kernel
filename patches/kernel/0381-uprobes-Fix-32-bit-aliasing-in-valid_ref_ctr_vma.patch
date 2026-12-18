@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nikolai Dokutovich <ndokutovich@gmail.com>
+Date: Wed, 16 Dec 2026 02:47:16 +0300
+Subject: [PATCH] uprobes: Fix 32-bit aliasing in valid_ref_ctr_vma()
+
+valid_ref_ctr_vma() uses offset_to_vaddr().  offset_to_vaddr()
+evaluates the address in 64-bit loff_t, but returns unsigned long, so on
+32-bit kernels the result is truncated modulo 4 GiB.  A private writable
+VMA mapping the same inode at a file offset 4 GiB away from
+ref_ctr_offset can therefore alias into the VMA address range:
+valid_ref_ctr_vma() returns true for the wrong VMA, and update_ref_ctr()
+or delayed_ref_ctr_inc() updates an unrelated short in the wrong mapping
+instead of accounting the real reference-counter VMA.
+
+Compare the page offset of ref_ctr_offset against the VMA page-offset
+range instead of forming a byte address.  Shifting vma_start_pgoff() into
+loff_t can overflow on 64-bit: a high-pgoff VMA can be created with
+mmap(), grown with mremap() and split with munmap() so that vm_pgoff
+reaches 2^51, wrapping the shift to LLONG_MIN.  Reject non-positive
+ref_ctr_offset values and compare u64 page offsets, which avoids both the
+32-bit truncation and the 64-bit overflow.
+
+Reproduced on a 32-bit i386 kernel with CONFIG_UPROBE_EVENTS=y: a uprobe
+at file offset 0 with ref_ctr_offset 0x100, and a file mapped privately
+executable at offset 0 and privately writable at pgoff 0x100000 (4 GiB).
+Before the fix, enabling the event increments the short at offset 0x100 in
+the high mapping from 0x1234 to 0x1235.  After the fix the value stays
+0x1234.
+
+Also tested on x86-64 with CONFIG_UPROBE_EVENTS=y: a private writable VMA
+moved to pgoff 2^51 via mmap(), mremap() and munmap() is not matched and
+enabling the event succeeds.
+
+Link: https://lore.kernel.org/all/20261215234716.26-1-ndokutovich@gmail.com/
+
+Fixes: 1cc33161a83d ("uprobes: Support SDT markers having reference count (semaphore)")
+Cc: stable@vger.kernel.org
+Signed-off-by: Nikolai Dokutovich <ndokutovich@gmail.com>
+Signed-off-by: Masami Hiramatsu (Google) <mhiramat@kernel.org>
+(cherry picked from commit 0fbc0605e0fd10c7b867a21713d5335f66871235)
+[TL: use vma->vm_pgoff directly in 7.0 where vma_start_pgoff() is
+ private to mm/interval_tree.c]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/events/uprobes.c | 21 ++++++++++++++-------
+ 1 file changed, 14 insertions(+), 7 deletions(-)
+
+diff --git a/kernel/events/uprobes.c b/kernel/events/uprobes.c
+index c580fdad1729d..cdb5765dce3bc 100644
+--- a/kernel/events/uprobes.c
++++ b/kernel/events/uprobes.c
+@@ -279,14 +279,21 @@ static void delayed_uprobe_remove(struct uprobe *uprobe, struct mm_struct *mm)
+ static bool valid_ref_ctr_vma(struct uprobe *uprobe,
+ 			      struct vm_area_struct *vma)
+ {
+-	unsigned long vaddr = offset_to_vaddr(vma, uprobe->ref_ctr_offset);
++	u64 ref_pgoff, pgoff;
+ 
+-	return uprobe->ref_ctr_offset &&
+-		vma->vm_file &&
+-		file_inode(vma->vm_file) == uprobe->inode &&
+-		(vma->vm_flags & (VM_WRITE|VM_SHARED)) == VM_WRITE &&
+-		vma->vm_start <= vaddr &&
+-		vma->vm_end > vaddr;
++	if (uprobe->ref_ctr_offset <= 0 || !vma->vm_file ||
++	    file_inode(vma->vm_file) != uprobe->inode ||
++	    (vma->vm_flags & (VM_WRITE | VM_SHARED)) != VM_WRITE)
++		return false;
++
++	/*
++	 * Compare page offsets instead of shifting vm_pgoff into a loff_t:
++	 * on 64-bit vm_pgoff can be large enough to overflow the shift.
++	 */
++	ref_pgoff = (u64)uprobe->ref_ctr_offset >> PAGE_SHIFT;
++	pgoff = vma->vm_pgoff;
++	return ref_pgoff >= pgoff &&
++	       ref_pgoff - pgoff < vma_pages(vma);
+ }
+ 
+ static struct vm_area_struct *
+-- 
+2.47.3
+

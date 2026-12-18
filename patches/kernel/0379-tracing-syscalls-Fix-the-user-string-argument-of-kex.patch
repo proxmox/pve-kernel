@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David Carlier <devnexen@gmail.com>
+Date: Sun, 13 Dec 2026 03:37:25 +0000
+Subject: [PATCH] tracing/syscalls: Fix the user string argument of
+ kexec_file_load
+
+The cmdline pointer of kexec_file_load() is argument 3 and its length is
+argument 2, but the event was set up to read argument 4 (flags) as the
+pointer with argument 3 as the size. The read always faults, so the
+command line is never recorded.
+
+Cc: stable@vger.kernel.org
+Fixes: 011ea0501daa ("tracing: Display some syscall arrays as strings")
+Link: https://patch.msgid.link/20261213033725.29486-1-devnexen@gmail.com
+Signed-off-by: David Carlier <devnexen@gmail.com>
+Signed-off-by: Steven Rostedt <rostedt@goodmis.org>
+(cherry picked from commit bc0a931e0dbc577a668a14e7fa02e261e81bb42a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/trace/trace_syscalls.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/kernel/trace/trace_syscalls.c b/kernel/trace/trace_syscalls.c
+index 64b60e1d18eeb..f72055faa5b51 100644
+--- a/kernel/trace/trace_syscalls.c
++++ b/kernel/trace/trace_syscalls.c
+@@ -1087,10 +1087,10 @@ static void check_faultable_syscall(struct trace_event_call *call, int nr)
+ 		sys_data->user_arg_is_str = 1;
+ 		break;
+ #ifdef __NR_kexec_file_load
+-	/* user arg 4 with size arg at 3 as string */
++	/* user arg 3 with size arg at 2 as string */
+ 	case __NR_kexec_file_load:
+-		sys_data->user_mask = BIT(4);
+-		sys_data->user_arg_size = 3;
++		sys_data->user_mask = BIT(3);
++		sys_data->user_arg_size = 2;
+ 		sys_data->user_arg_is_str = 1;
+ 		break;
+ #endif
+-- 
+2.47.3
+

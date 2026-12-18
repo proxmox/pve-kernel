@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Bacik <josef@bacik.io>
+Date: Fri, 11 Dec 2026 11:18:20 -0500
+Subject: [PATCH] pidfs: don't report ppid 0 for a task being reaped
+
+On arm64 PIDFD_GET_INFO can succeed with a ppid of 0 for a task that is
+being reaped.
+
+__change_pid() takes the task off the list of its pid and then clears
+->thread_pid.  The ppid reads as 0 once that is NULL.  But nothing orders
+the two stores or the two loads, so pidfs_task_owns_pid() can still find
+the task on the list, and then we don't start over.
+
+Fix by starting over if ->thread_pid is NULL as well.  That doesn't need a
+barrier, the lookup of the ppid has loaded the same pointer before.
+
+Fixes: 172658cf6009 ("pidfs: don't let PIDFD_GET_INFO miss a reaped task")
+Signed-off-by: Josef Bacik <josef@bacik.io>
+Link: https://patch.msgid.link/20261211-b4-pidfs-ppid-v1-1-222cf81f958f@bacik.io
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 842781bc7f0a3e1a66ff1c1474b080d3aae9263c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/pidfs.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/fs/pidfs.c b/fs/pidfs.c
+index 8ea956a0e3a34..7e47239e0d3e9 100644
+--- a/fs/pidfs.c
++++ b/fs/pidfs.c
+@@ -472,8 +472,12 @@ static long pidfd_info(struct file *file, unsigned int cmd, unsigned long arg)
+ 	 * while we were looking at it. Start over: there is exit information
+ 	 * now, or a new task. Don't go by ->thread_pid, exchange_tids()
+ 	 * updates it only after it has moved @pid.
++	 *
++	 * A NULL ->thread_pid is the exception: the task was reaped. It makes
++	 * the ppid read as 0, and can be visible before the task has left @pid.
+ 	 */
+-	if (!pidfs_task_owns_pid(task, pid) || kinfo.tgid == 0) {
++	if (!pidfs_task_owns_pid(task, pid) || !pid_alive(task) ||
++	    kinfo.tgid == 0) {
+ 		put_task_struct(task);
+ 		task = NULL;
+ 		memset(&kinfo, 0, sizeof(kinfo));
+-- 
+2.47.3
+

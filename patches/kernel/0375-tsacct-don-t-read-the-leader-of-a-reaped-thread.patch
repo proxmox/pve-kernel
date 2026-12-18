@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Tue, 8 Dec 2026 16:28:07 -0500
+Subject: [PATCH] tsacct: don't read the leader of a reaped thread
+
+taskstats causes a use-after-free if a process exits while the stats of
+one of its threads are being read.
+
+bacct_add_tsk() reads the start time of the thread's group leader. But
+taskstats only holds a reference on the thread itself, so the leader can
+be reaped and freed in the meantime.
+
+The fix used here is to read the leader under RCU, and only if the
+thread hasn't been reaped. A race with exec can still give the wrong
+time, as before, but it can't read freed memory.
+
+Fixes: 0e0af57e0e91 ("taskstats: version 12 with thread group and exe info")
+Signed-off-by: Chris Mason <mason@kernel.org>
+Link: https://patch.msgid.link/20261208195337.14861-4-mason@kernel.org
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit e433a92d8656b827793a5c8ae06d9115e118abda)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ kernel/tsacct.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/tsacct.c b/kernel/tsacct.c
+index 48320684c7c01..d8e941674fb13 100644
+--- a/kernel/tsacct.c
++++ b/kernel/tsacct.c
+@@ -30,8 +30,10 @@ void bacct_add_tsk(struct user_namespace *user_ns,
+ 
+ 	/* calculate task elapsed time in nsec */
+ 	now_ns = ktime_get_ns();
+-	/* store whole group time first */
+-	delta = now_ns - tsk->group_leader->start_time;
++	/* store whole group time first, or tsk's own if it's been released */
++	rcu_read_lock();
++	delta = now_ns - (pid_alive(tsk) ? tsk->group_leader : tsk)->start_time;
++	rcu_read_unlock();
+ 	/* Convert to micro seconds */
+ 	do_div(delta, NSEC_PER_USEC);
+ 	stats->ac_tgetime = delta;
+-- 
+2.47.3
+
