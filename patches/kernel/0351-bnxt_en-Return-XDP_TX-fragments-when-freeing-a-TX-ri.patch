@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bj=C3=B6rn=20T=C3=B6pel?= <bjorn@kernel.org>
+Date: Mon, 14 Dec 2026 14:34:40 +0100
+Subject: [PATCH] bnxt_en: Return XDP_TX fragments when freeing a TX ring
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+bnxt sends the fragments of a multi-buffer XDP_TX frame from pages of
+the RX page pool, and returns them when the frame completes. With TPH,
+a queue restart, as bnxt_tph_update() does, frees the TX ring, so
+frames still in flight never complete. bnxt_free_one_tx_ring_skbs()
+frees only skbs and XDP_REDIRECT frames, so their fragments stay in
+flight, and the old page pool is never released.
+
+Return the fragments to the page pool of their RX ring. Close, reset
+and a failed open run the same walk, with the NAPI disabled or never
+enabled. Like the one for skbs, it must not race with the NAPI
+completing the same frames, but the restart walks the TX ring before
+it disables the NAPI. Free only the TX ring while the NAPI runs, as
+the ring free waits for a completion that the NAPI handles. Free the
+completion ring and walk the TX ring once the NAPI is disabled. A
+failed ring free is handled as before.
+
+On a BCM57504 at MTU 9000, a link partner sent 8062-byte UDP frames at
+49.9 Gb/s, which XDP_TX returned, so the XDP ring was full. 300 RX
+queue restarts from a test-only debugfs hook left 154 page pools with
+47764 pages in flight. With this patch, none, also under KASAN,
+kmemleak and lockdep.
+
+Fixes: fe96d717d38e ("bnxt_en: Extend queue stop/start for TX rings")
+Reviewed-by: Michael Chan <michael.chan@broadcom.com>
+Signed-off-by: Björn Töpel <bjorn@kernel.org>
+Link: https://patch.msgid.link/20261214133447.3099126-4-bjorn@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 6a892330932e9f21e64ffa9a84507953138048d1)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/broadcom/bnxt/bnxt.c | 34 +++++++++++++++++++++--
+ 1 file changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/ethernet/broadcom/bnxt/bnxt.c b/drivers/net/ethernet/broadcom/bnxt/bnxt.c
+index 45f31996fa8dd..8ef710baade09 100644
+--- a/drivers/net/ethernet/broadcom/bnxt/bnxt.c
++++ b/drivers/net/ethernet/broadcom/bnxt/bnxt.c
+@@ -3464,6 +3464,26 @@ static void bnxt_free_one_tx_ring_skbs(struct bnxt *bp,
+ 			continue;
+ 		}
+ 
++		/* The head of an XDP_TX frame stays on the RX ring, but its
++		 * fragments go back to the page pool only on completion, see
++		 * bnxt_tx_int_xdp()
++		 */
++		if (idx < bp->tx_nr_rings_xdp && tx_buf->action == XDP_TX) {
++			struct page_pool *pool = txr->bnapi->rx_ring->page_pool;
++
++			last = tx_buf->nr_frags;
++			tx_buf->action = 0;
++			for (j = 1; j <= last; j++) {
++				tx_buf = &txr->tx_buf_ring[(i + j) &
++							   bp->tx_ring_mask];
++				page_pool_put_full_page(pool, tx_buf->page,
++							false);
++				tx_buf->page = NULL;
++			}
++			i += last + 1;
++			continue;
++		}
++
+ 		skb = tx_buf->skb;
+ 		if (!skb) {
+ 			i++;
+@@ -11790,9 +11810,6 @@ static void bnxt_tx_queue_stop(struct bnxt *bp, int idx)
+ 			continue;
+ 
+ 		bnxt_hwrm_tx_ring_free(bp, txr, true);
+-		bnxt_hwrm_cp_ring_free(bp, txr->tx_cpr);
+-		bnxt_free_one_tx_ring_skbs(bp, txr, txr - bp->tx_ring);
+-		bnxt_clear_one_cp_ring(bp, txr->tx_cpr);
+ 	}
+ }
+ 
+@@ -16626,6 +16643,7 @@ static int bnxt_queue_stop(struct net_device *dev, void *qmem, int idx)
+ {
+ 	struct bnxt *bp = netdev_priv(dev);
+ 	struct bnxt_rx_ring_info *rxr;
++	struct bnxt_tx_ring_info *txr;
+ 	struct bnxt_cp_ring_info *cpr;
+ 	struct bnxt_vnic_info *vnic;
+ 	struct bnxt_napi *bnapi;
+@@ -16659,6 +16677,16 @@ static int bnxt_queue_stop(struct net_device *dev, void *qmem, int idx)
+ 	napi_disable_locked(&bnapi->napi);
+ 
+ 	if (bp->tph_mode) {
++		/* With the NAPI disabled, nothing else uses the TX rings
++		 * bnxt_tx_queue_stop() freed or their completion rings.
++		 */
++		if (bp->flags & BNXT_FLAG_SHARED_RINGS)
++			bnxt_for_each_napi_tx(i, bnapi, txr) {
++				bnxt_hwrm_cp_ring_free(bp, txr->tx_cpr);
++				bnxt_free_one_tx_ring_skbs(bp, txr,
++							   txr - bp->tx_ring);
++				bnxt_clear_one_cp_ring(bp, txr->tx_cpr);
++			}
+ 		bnxt_hwrm_cp_ring_free(bp, rxr->rx_cpr);
+ 		bnxt_clear_one_cp_ring(bp, rxr->rx_cpr);
+ 	}
+-- 
+2.47.3
+

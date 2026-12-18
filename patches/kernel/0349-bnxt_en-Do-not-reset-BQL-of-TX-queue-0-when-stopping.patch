@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bj=C3=B6rn=20T=C3=B6pel?= <bjorn@kernel.org>
+Date: Mon, 14 Dec 2026 14:34:38 +0100
+Subject: [PATCH] bnxt_en: Do not reset BQL of TX queue 0 when stopping an XDP
+ ring
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With TPH, bnxt_tx_queue_stop() frees the TX rings of the stopped
+queue's NAPI. It passes txr->txq_index to
+bnxt_free_one_tx_ring_skbs(), which wants a ring index to tell XDP
+rings from stack rings, and resets BQL of the TX queue with that
+number.
+
+An XDP ring has no TX queue, and its txq_index is 0. With XDP
+attached, the NAPI of an RX queue holds only its XDP ring, so each
+restart of an RX queue resets BQL of TX queue 0 while that queue keeps
+sending. When a packet queued before the reset completes,
+dql_completed() finds more completed than queued:
+
+  kernel BUG at lib/dynamic_queue_limits.c:99!
+  RIP: 0010:dql_completed+0x23a/0x240
+   bnxt_tx_int+0x291/0x390
+   __bnxt_poll_work_done+0x28/0x100
+   bnxt_poll_p5+0x283/0x460
+
+bnxt_tph_update() restarts an RX queue when its IRQ moves to a CPU
+with another steering tag.
+
+Pass the ring index, and reset BQL only for stack rings, by their
+txq_index. bnxt_free_tx_skbs() already passes the ring index.
+
+On a BCM57504 with XDP attached and TX queue 0 busy, the first RX
+queue restart through that path, from a test-only debugfs hook, hit
+the BUG. With this patch, 200 restarts ran clean.
+
+Fixes: fe96d717d38e ("bnxt_en: Extend queue stop/start for TX rings")
+Reviewed-by: Michael Chan <michael.chan@broadcom.com>
+Signed-off-by: Björn Töpel <bjorn@kernel.org>
+Link: https://patch.msgid.link/20261214133447.3099126-2-bjorn@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 1b038973466e43c1ef44a9bd9ffc7543c4d5c86c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/broadcom/bnxt/bnxt.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/ethernet/broadcom/bnxt/bnxt.c b/drivers/net/ethernet/broadcom/bnxt/bnxt.c
+index a2d33c7ddf50e..f0306c31d07ec 100644
+--- a/drivers/net/ethernet/broadcom/bnxt/bnxt.c
++++ b/drivers/net/ethernet/broadcom/bnxt/bnxt.c
+@@ -3498,7 +3498,10 @@ static void bnxt_free_one_tx_ring_skbs(struct bnxt *bp,
+ 		}
+ 		dev_kfree_skb(skb);
+ 	}
+-	netdev_tx_reset_queue(netdev_get_tx_queue(bp->dev, idx));
++	/* XDP rings have no TX queue */
++	if (idx >= bp->tx_nr_rings_xdp)
++		netdev_tx_reset_queue(netdev_get_tx_queue(bp->dev,
++							  txr->txq_index));
+ }
+ 
+ static void bnxt_free_tx_skbs(struct bnxt *bp)
+@@ -11788,7 +11791,7 @@ static void bnxt_tx_queue_stop(struct bnxt *bp, int idx)
+ 
+ 		bnxt_hwrm_tx_ring_free(bp, txr, true);
+ 		bnxt_hwrm_cp_ring_free(bp, txr->tx_cpr);
+-		bnxt_free_one_tx_ring_skbs(bp, txr, txr->txq_index);
++		bnxt_free_one_tx_ring_skbs(bp, txr, txr - bp->tx_ring);
+ 		bnxt_clear_one_cp_ring(bp, txr->tx_cpr);
+ 	}
+ }
+-- 
+2.47.3
+

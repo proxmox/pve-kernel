@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuho Choi <oss.patchbox@gmail.com>
+Date: Sun, 4 Oct 2026 14:08:39 -0400
+Subject: [PATCH] idpf: Fix vport IRQ name leak on request failure
+
+idpf_vport_intr_req_irq() allocates a name for each vector IRQ before
+calling request_irq(). On success, the name is released later through
+kfree(free_irq()), but when request_irq() fails, the error path only
+unwinds the previous vectors and the name for the failed one is leaked.
+
+Free the allocated name on the request_irq() failure path, as done for
+the mailbox IRQ in commit 9bff30482c10 ("idpf: Fix mailbox IRQ name leak
+on request failure"). While at it, fail with -ENOMEM when the name
+cannot be allocated instead of requesting the IRQ without a name.
+
+Fixes: d4d558718266 ("idpf: initialize interrupts and enable vport")
+Signed-off-by: Yuho Choi <oss.patchbox@gmail.com>
+Reviewed-by: Aleksandr Loktionov <aleksandr.loktionov@intel.com>
+Tested-by: Rafal Romanowski <rafal.romanowski@intel.com>
+Signed-off-by: Tony Nguyen <anthony.l.nguyen@intel.com>
+(cherry picked from commit 968c6a5a7d832ded607e56632f7e6cc101c6e142)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/intel/idpf/idpf_txrx.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/net/ethernet/intel/idpf/idpf_txrx.c b/drivers/net/ethernet/intel/idpf/idpf_txrx.c
+index 78f23fb7426e3..17fb0934c184f 100644
+--- a/drivers/net/ethernet/intel/idpf/idpf_txrx.c
++++ b/drivers/net/ethernet/intel/idpf/idpf_txrx.c
+@@ -4067,12 +4067,17 @@ static int idpf_vport_intr_req_irq(struct idpf_vport *vport,
+ 
+ 		name = kasprintf(GFP_KERNEL, "%s-%s-%s-%d", drv_name, if_name,
+ 				 vec_name, vector);
++		if (!name) {
++			err = -ENOMEM;
++			goto free_q_irqs;
++		}
+ 
+ 		err = request_irq(irq_num, idpf_vport_intr_clean_queues, 0,
+ 				  name, q_vector);
+ 		if (err) {
+ 			netdev_err(vport->netdev,
+ 				   "Request_irq failed, error: %d\n", err);
++			kfree(name);
+ 			goto free_q_irqs;
+ 		}
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bj=C3=B6rn=20T=C3=B6pel?= <bjorn@kernel.org>
+Date: Mon, 14 Dec 2026 14:34:39 +0100
+Subject: [PATCH] bnxt_en: Restart queues without unused AGG rings
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+bnxt_queue_start() allocates an aggregation ring in firmware whether
+or not the device uses them. It does not at a 1500 byte MTU with
+hardware GRO, LRO and header split off, nor with XDP in page mode up
+to a 3.5K MTU. Such a ring was never reserved and has no ring memory,
+so the request carries a stale DMA address and length. Firmware
+accepts it, but after enough of them fails the next ring reservation:
+
+  bnxt_en 0000:01:00.0 eth0: hwrm req_type 0x17 seq id 0xfbd3 error 0xf
+  bnxt_en 0000:01:00.0 eth0: ring reservation/IRQ init failure rc: -5
+  bnxt_en 0000:01:00.0 eth0: nic open fail (rc: fffffffb)
+
+The device stays closed until it is reset. bnxt_tph_update() restarts
+an RX queue when its IRQ moves to a CPU with another steering tag.
+
+Allocate the aggregation ring on queue start only if the device uses
+aggregation rings, as bnxt_hwrm_ring_alloc() does on open.
+bnxt_queue_stop() already frees only rings that were allocated.
+
+On a BCM57504, 75 RX queue restarts through that path, from a
+test-only debugfs hook, made the next XDP attach fail as above. With
+this patch, 300 restarts and 12 XDP attach and detach rounds passed.
+
+Fixes: 2d694c27d32e ("bnxt_en: implement netdev_queue_mgmt_ops")
+Reviewed-by: Michael Chan <michael.chan@broadcom.com>
+Signed-off-by: Björn Töpel <bjorn@kernel.org>
+Link: https://patch.msgid.link/20261214133447.3099126-3-bjorn@kernel.org
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit 8495ec1e29dd8588ba17a74bc37b1b683b1005f3)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/ethernet/broadcom/bnxt/bnxt.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/ethernet/broadcom/bnxt/bnxt.c b/drivers/net/ethernet/broadcom/bnxt/bnxt.c
+index f0306c31d07ec..45f31996fa8dd 100644
+--- a/drivers/net/ethernet/broadcom/bnxt/bnxt.c
++++ b/drivers/net/ethernet/broadcom/bnxt/bnxt.c
+@@ -16583,9 +16583,11 @@ static int bnxt_queue_start(struct net_device *dev,
+ 				    rc);
+ 	}
+ 
+-	rc = bnxt_hwrm_rx_agg_ring_alloc(bp, rxr);
+-	if (rc)
+-		goto err_reset;
++	if (bp->flags & BNXT_FLAG_AGG_RINGS) {
++		rc = bnxt_hwrm_rx_agg_ring_alloc(bp, rxr);
++		if (rc)
++			goto err_reset;
++	}
+ 
+ 	bnxt_db_write(bp, &rxr->rx_db, rxr->rx_prod);
+ 	if (bp->flags & BNXT_FLAG_AGG_RINGS)
+-- 
+2.47.3
+
