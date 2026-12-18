@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tianyi Gao <tianyi@cloudflare.com>
+Date: Thu, 10 Dec 2026 18:52:39 +0000
+Subject: [PATCH] veth: wait for in-flight XDP before unregistering rxq with
+ GRO on
+
+veth_disable_xdp() clears rq->xdp_prog and then calls
+xdp_rxq_info_unreg(), which sets rxq->dev to NULL. RCU requires a grace
+period between the two steps. A NAPI poll may have loaded the old
+program before it was cleared, and the program still uses rxq->dev. With
+GRO off or the device down, veth_napi_del() calls synchronize_net() in
+between.
+
+But when GRO is on and the device is up, veth_disable_xdp() skips
+veth_napi_del(), so nothing waits for a grace period. Then a program
+that reads ctx->ingress_ifindex, or calls a helper that uses rxq->dev
+such as bpf_fib_lookup(), dereferences a NULL pointer.
+
+Call synchronize_net() in that case too.
+
+Fixes: d3256efd8e8b ("veth: allow enabling NAPI even without XDP")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-206173@kernel.org/
+Link: https://lore.kernel.org/all/20260917185814.0f944e78@kernel.org/
+Signed-off-by: Tianyi Gao <tianyi@cloudflare.com>
+Reviewed-by: Simon Horman <horms@kernel.org>
+Link: https://patch.msgid.link/20261210185239.38424-1-tianyi@cloudflare.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+(cherry picked from commit 41c6ccdec670217047a390d35c2c86289a7cb470)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/veth.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/net/veth.c b/drivers/net/veth.c
+index 628ea4a437433..b044884feab47 100644
+--- a/drivers/net/veth.c
++++ b/drivers/net/veth.c
+@@ -1231,6 +1231,8 @@ static void veth_disable_xdp(struct net_device *dev)
+ 
+ 	if (!netif_running(dev) || !veth_gro_requested(dev))
+ 		veth_napi_del(dev);
++	else
++		synchronize_net();
+ 
+ 	veth_disable_xdp_range(dev, 0, dev->real_num_rx_queues, false);
+ }
+-- 
+2.47.3
+

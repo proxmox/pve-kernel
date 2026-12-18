@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Naman Jain <namjain@linux.microsoft.com>
+Date: Wed, 23 Sep 2026 04:30:20 +0000
+Subject: [PATCH] x86/hyperv: Set irq_retrigger for root partition PCI/MSI
+ irqchip
+
+The Hyper-V root partition vPCI MSI irqchip lost its irq_retrigger()
+callback when it was converted to msi_create_parent_irq_domain(). The
+callback was present on the original irqchip and was dropped during that
+conversion.
+
+On CPU hot-unplug fixup_irqs() migrates the interrupts which are affine to
+the outgoing CPU to a new target. If an interrupt still has its pending bit
+set in the outgoing CPU's IRR at that point, fixup_irqs() resends it on the
+new target through the irqchip's irq_retrigger() callback. As the root
+partition PCI/MSI chip no longer provides that callback, the pending
+interrupt is silently dropped, which can result in lost interrupts, stalls
+and "No irq handler for vector" messages during CPU hotplug.
+
+Restore irq_chip_retrigger_hierarchy() as the irq_retrigger() callback for
+the root partition PCI/MSI irqchip, so that a pending interrupt is resent
+on its new target CPU via the parent x86 vector domain.
+
+Fixes: 4691db0704ac ("x86/hyperv: Switch to msi_create_parent_irq_domain()")
+Cc: stable@vger.kernel.org
+Reviewed-by: Michael Kelley <mhklinux@outlook.com>
+Reviewed-by: Nam Cao <namcao@linutronix.de>
+Signed-off-by: Naman Jain <namjain@linux.microsoft.com>
+Reviewed-by: Thomas Gleixner <tglx@kernel.org>
+Signed-off-by: Wei Liu <wei.liu@kernel.org>
+(cherry picked from commit a2288c27550f4e163ac34ea55c95709d97cb6f5f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ arch/x86/hyperv/irqdomain.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/x86/hyperv/irqdomain.c b/arch/x86/hyperv/irqdomain.c
+index 365e364268d9a..9716601e5ce1b 100644
+--- a/arch/x86/hyperv/irqdomain.c
++++ b/arch/x86/hyperv/irqdomain.c
+@@ -310,6 +310,7 @@ static bool hv_init_dev_msi_info(struct device *dev, struct irq_domain *domain,
+ 		return false;
+ 
+ 	chip->flags |= IRQCHIP_SKIP_SET_WAKE | IRQCHIP_MOVE_DEFERRED;
++	chip->irq_retrigger = irq_chip_retrigger_hierarchy;
+ 
+ 	info->ops->msi_prepare = pci_msi_prepare;
+ 
+-- 
+2.47.3
+

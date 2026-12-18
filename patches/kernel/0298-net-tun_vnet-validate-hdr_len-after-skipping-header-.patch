@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Junyoung Jang <graypanda.inzag@gmail.com>
+Date: Thu, 19 Nov 2026 23:42:36 +0900
+Subject: [PATCH] net: tun_vnet: validate hdr_len after skipping header padding
+
+__tun_vnet_hdr_get() checks hdr_len against iov_iter_count(from) before
+advancing past the configured virtio header padding. With a 512-byte
+header and a 14-byte Ethernet frame, hdr_len=256 passes because the
+iterator still includes header padding. After the advance, only
+14 bytes remain. tun_get_user() and tap_get_user() can then reserve a
+linear skb area larger than the frame and transmit uncopied bytes.
+
+Advance past the padding before comparing hdr_len with the remaining
+payload. Both callers return immediately on error and discard their
+iterator, so the cursor position on -EINVAL is not observable by them.
+
+The problem was identified during review of the tap zero-copy fix and
+reproduced with vhost-net in an x86-64 QEMU guest: a 14-byte input
+produced a 256-byte frame on both tun and tap. After the change, both
+drivers reject that input with -EINVAL. The new tun and tap selftests
+pass on the patched kernel.
+
+Suggested-by: Willem de Bruijn <willemdebruijn.kernel@gmail.com>
+Fixes: 2506251e81d1 ("tun: Decouple vnet handling")
+Fixes: 6a53fc5a8770 ("tap: Use tun's vnet-related code")
+Co-developed-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Junyoung Jang <graypanda.inzag@gmail.com>
+Reviewed-by: Willem de Bruijn <willemb@google.com>
+Link: https://patch.msgid.link/20261119144241.360238-2-graypanda.inzag@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit 7ab556c66734f2f6c5cc0b67f214d4729990bb70)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tun_vnet.h | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/tun_vnet.h b/drivers/net/tun_vnet.h
+index 7fff1ae89cacb..f60d194f00b19 100644
+--- a/drivers/net/tun_vnet.h
++++ b/drivers/net/tun_vnet.h
+@@ -138,10 +138,9 @@ static inline int __tun_vnet_hdr_get(int sz, unsigned int flags,
+ 		hdr->hdr_len = cpu_to_tun_vnet16(flags, hdr_len);
+ 	}
+ 
+-	if (hdr_len > iov_iter_count(from))
+-		return -EINVAL;
+-
+ 	iov_iter_advance(from, sz - parsed_size);
++	if (hdr_len > iov_iter_count(from))
++		return -EINVAL;
+ 
+ 	return hdr_len;
+ }
+-- 
+2.47.3
+

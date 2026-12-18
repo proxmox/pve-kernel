@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrey Misiurov <amisiurov@cloudlinux.com>
+Date: Wed, 4 Nov 2026 21:30:49 +0100
+Subject: [PATCH] Drivers: hv: util: Fix transport teardown on util_probe()
+ failure
+
+Commit 07a756a49f4b ("Drivers: hv: util: Avoid accessing a ringbuffer
+not initialized yet") moved the creation of the KVP and VSS transports
+after vmbus_open(). util_probe() still calls srv->util_deinit() when
+vmbus_open() or util_init_transport() fails, and hv_kvp_deinit() and
+hv_vss_deinit() destroy hvt unconditionally.
+
+On the first probe, or when hvutil_transport_init() has failed, hvt is
+NULL and hvutil_transport_destroy() dereferences it.  After an unbind,
+hvt still points to the transport freed by util_remove(), so a failed
+re-probe frees it a second time.
+
+Skip the destroy when there is no transport and clear hvt after it.
+
+Fixes: 07a756a49f4b ("Drivers: hv: util: Avoid accessing a ringbuffer not initialized yet")
+Cc: stable@vger.kernel.org
+Signed-off-by: Andrey Misiurov <amisiurov@cloudlinux.com>
+Reviewed-by: Naman Jain <namjain@linux.microsoft.com>
+[hamza: drop last 2 lines of commit message]
+Signed-off-by: Hamza Mahfooz <hamza@kernel.org>
+(cherry picked from commit ee553219316d2012856d24e2bcf47c750030b64b)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/hv/hv_kvp.c      | 5 ++++-
+ drivers/hv/hv_snapshot.c | 5 ++++-
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/hv/hv_kvp.c b/drivers/hv/hv_kvp.c
+index 6180ebe040ff4..abcafbeb04dd8 100644
+--- a/drivers/hv/hv_kvp.c
++++ b/drivers/hv/hv_kvp.c
+@@ -827,5 +827,8 @@ void hv_kvp_deinit(void)
+ 
+ 	hv_kvp_cancel_work();
+ 
+-	hvutil_transport_destroy(hvt);
++	if (hvt) {
++		hvutil_transport_destroy(hvt);
++		hvt = NULL;
++	}
+ }
+diff --git a/drivers/hv/hv_snapshot.c b/drivers/hv/hv_snapshot.c
+index 506871aeacf09..47403f9e816fb 100644
+--- a/drivers/hv/hv_snapshot.c
++++ b/drivers/hv/hv_snapshot.c
+@@ -461,5 +461,8 @@ void hv_vss_deinit(void)
+ 
+ 	hv_vss_cancel_work();
+ 
+-	hvutil_transport_destroy(hvt);
++	if (hvt) {
++		hvutil_transport_destroy(hvt);
++		hvt = NULL;
++	}
+ }
+-- 
+2.47.3
+

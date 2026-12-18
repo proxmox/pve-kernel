@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Naman Jain <namjain@linux.microsoft.com>
+Date: Thu, 10 Dec 2026 08:37:25 +0000
+Subject: [PATCH] mshv_vtl: Recheck pending work with interrupts disabled
+
+mshv_vtl_ioctl_return_to_lower_vtl() checks for pending work with
+__xfer_to_guest_mode_work_pending() before disabling interrupts, and
+does not check again afterwards. A signal or reschedule IPI that
+arrives between that check and local_irq_save() is missed, and the CPU
+switches to VTL0 with the work still pending. The work is not handled
+until the next return to VTL2, which can delay signal delivery and
+rescheduling.
+
+The generic guest entry code expects a final check with
+xfer_to_guest_mode_work_pending() after interrupts are disabled, just
+before entering the guest.
+
+Fix this by checking xfer_to_guest_mode_work_pending() after
+local_irq_save(). If work is pending, restore interrupts and go around
+the loop again, so the work is handled with interrupts and preemption
+enabled. Keep the earlier check so that interrupts are not disabled
+needlessly when work is already known to be pending.
+
+Fixes: 7bfe3b8ea6e3 ("Drivers: hv: Introduce mshv_vtl driver")
+Cc: stable@vger.kernel.org
+Signed-off-by: Naman Jain <namjain@linux.microsoft.com>
+Reviewed-by: Hardik Garg <hargar@linux.microsoft.com>
+Signed-off-by: Hamza Mahfooz <hamza@kernel.org>
+(cherry picked from commit 68d04e92670ee627f139e8bb89db152b17a6ff3a)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/hv/mshv_vtl_main.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/hv/mshv_vtl_main.c b/drivers/hv/mshv_vtl_main.c
+index 00fa27b6caea5..a860ac811605f 100644
+--- a/drivers/hv/mshv_vtl_main.c
++++ b/drivers/hv/mshv_vtl_main.c
+@@ -715,6 +715,10 @@ static int mshv_vtl_ioctl_return_to_lower_vtl(void)
+ 		}
+ 
+ 		local_irq_save(irq_flags);
++		if (xfer_to_guest_mode_work_pending()) {
++			local_irq_restore(irq_flags);
++			continue;
++		}
+ 		if (READ_ONCE(mshv_vtl_this_run()->cancel)) {
+ 			local_irq_restore(irq_flags);
+ 			preempt_enable();
+-- 
+2.47.3
+

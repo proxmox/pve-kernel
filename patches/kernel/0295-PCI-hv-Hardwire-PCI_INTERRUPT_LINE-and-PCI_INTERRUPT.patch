@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hamza Mahfooz <hamza@kernel.org>
+Date: Wed, 2 Dec 2026 09:43:45 -0500
+Subject: [PATCH] PCI: hv: Hardwire PCI_INTERRUPT_LINE and PCI_INTERRUPT_PIN to
+ 0
+
+Hyper-V Discrete Device Assignment (DDA) does not support legacy (INTx)
+interrupts.
+
+The current code recognizes PCI_INTERRUPT_LINE and PCI_INTERRUPT_PIN
+reads and forces a zero value, but only for 8 bit reads. If a 16 or 32
+bit read overlaps these fields, they may be returned as a non-zero
+value. Fix this by recognizing such overlap, and forcing the
+PCI_INTERRUPT_LINE and PCI_INTERRUPT_PIN bytes to zero while retaining
+the adjacent bytes returned by the host/HW.
+
+Cc: stable@vger.kernel.org
+Fixes: 4daace0d8ce8 ("PCI: hv: Add paravirtual PCI front-end for Microsoft Hyper-V VMs")
+Co-developed-by: Asher Kariv <askariv@microsoft.com>
+Signed-off-by: Asher Kariv <askariv@microsoft.com>
+Signed-off-by: Mukesh R <mrathor@linux.microsoft.com>
+Signed-off-by: Hamza Mahfooz <hamza@kernel.org>
+Signed-off-by: Wei Liu <wei.liu@kernel.org>
+(cherry picked from commit 93a045ac0282ae8ad66f6d8c17858cc489bea762)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/pci/controller/pci-hyperv.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pci/controller/pci-hyperv.c b/drivers/pci/controller/pci-hyperv.c
+index 159ed86a7a696..960cf722c4e42 100644
+--- a/drivers/pci/controller/pci-hyperv.c
++++ b/drivers/pci/controller/pci-hyperv.c
+@@ -1197,8 +1197,7 @@ static void _hv_pcifront_read_config(struct hv_pci_dev *hpdev, int where,
+ 		   PCI_CAPABILITY_LIST) {
+ 		/* ROM BARs are unimplemented */
+ 		*val = 0;
+-	} else if ((where >= PCI_INTERRUPT_LINE && where + size <= PCI_INTERRUPT_PIN) ||
+-		   (where >= PCI_INTERRUPT_PIN && where + size <= PCI_MIN_GNT)) {
++	} else if (where >= PCI_INTERRUPT_LINE && where + size <= PCI_MIN_GNT) {
+ 		/*
+ 		 * Interrupt Line and Interrupt PIN are hard-wired to zero
+ 		 * because this front-end only supports message-signaled
+@@ -1240,6 +1239,14 @@ static void _hv_pcifront_read_config(struct hv_pci_dev *hpdev, int where,
+ 			mb();
+ 		}
+ 		spin_unlock_irqrestore(&hbus->config_lock, flags);
++
++		/*
++		 * Make sure PCI_INTERRUPT_LINE and PCI_INTERRUPT_PIN are
++		 * hard-wired to 0, since they may be included in a 32 bit
++		 * read, which is skipped by the above emulation.
++		 */
++		if (where == PCI_INTERRUPT_LINE)
++			*val &= ~0xffff;
+ 	} else {
+ 		dev_err(dev, "Attempt to read beyond a function's config space.\n");
+ 	}
+-- 
+2.47.3
+

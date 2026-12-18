@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Junyoung Jang <graypanda.inzag@gmail.com>
+Date: Thu, 19 Nov 2026 23:42:37 +0900
+Subject: [PATCH] tap: clamp zero-copy copylen to remaining payload length
+
+tap_get_user() chooses GOODCOPY_LEN when the virtio hdr_len is zero,
+without limiting it to the payload remaining after the virtio header.
+A 246-byte padded header and a 14-byte Ethernet frame give vhost-net a
+260-byte TX descriptor, above its 256-byte zero-copy threshold. The
+128-byte skb head then contains only 14 copied bytes; the rest can be
+transmitted as stale kernel heap contents.
+
+The original macvtap zero-copy support introduced the copylen choice.
+Commit bab632d69ee4 ("vhost: vhost TX zero-copy support") connected
+the in-tree vhost-net caller, so this case predates the v6.15 header
+validation regression.
+
+Clamp copylen to the remaining payload before allocating the skb. This
+also covers cases where the entire frame fits in the skb's linear area.
+
+An AI-assisted code review found this issue. An x86-64 QEMU/vhost-net
+reproducer observed a 128-byte frame from 14 input bytes, including a
+114-byte uncopied tail. The patched kernel delivered 14 bytes in the
+same test and in 400 repeated short-frame sends.
+
+Fixes: 97bc3633bec7 ("macvtap: macvtapTX zero-copy support")
+Co-developed-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Gwanhyun Lee <gwanhyunlee@gmail.com>
+Signed-off-by: Junyoung Jang <graypanda.inzag@gmail.com>
+Reviewed-by: Willem de Bruijn <willemb@google.com>
+Link: https://patch.msgid.link/20261119144241.360238-3-graypanda.inzag@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+(cherry picked from commit b8803d4874ac87bc98e5fd14392d472841c4507f)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tap.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/net/tap.c b/drivers/net/tap.c
+index f22c45a76b80a..de0d817657afd 100644
+--- a/drivers/net/tap.c
++++ b/drivers/net/tap.c
+@@ -613,6 +613,8 @@ static ssize_t tap_get_user(struct tap_queue *q, void *msg_control,
+ 		struct iov_iter i;
+ 
+ 		copylen = clamp(hdr_len ?: GOODCOPY_LEN, ETH_HLEN, good_linear);
++		/* The remaining payload may be shorter than copylen. */
++		copylen = min_t(unsigned long, copylen, len);
+ 		linear = copylen;
+ 		i = *from;
+ 		iov_iter_advance(&i, copylen);
+-- 
+2.47.3
+

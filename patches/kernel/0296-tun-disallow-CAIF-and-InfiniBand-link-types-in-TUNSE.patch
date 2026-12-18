@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: James Burton <jamesburton@meta.com>
+Date: Wed, 9 Dec 2026 17:32:23 -0800
+Subject: [PATCH] tun: disallow CAIF and InfiniBand link types in TUNSETLINK
+
+TUNSETLINK accepts link types whose consumers assume the device was
+initialized by the corresponding driver. An unprivileged user namespace can
+instead give a TUN device one of those types.
+
+Relabeling a TUN device as CAIF made the CAIF notifier overwrite TUN
+private state and led to an oops in tun_device_event on Ubuntu 22.04.
+Relabeling one as InfiniBand let IPoIB child creation cast the TUN parent
+private area and caused a NULL dereference in ipoib_new_child_link on
+AlmaLinux 9.
+
+TUN devices cannot implement either type. Extend the existing TUNSETLINK
+deny list, matching checks for other types whose consumers trust
+driver-specific state.
+
+Fixes: ff4cc3ac93e1 ("[TUNTAP]: Allow setting the linktype of the tap device from userspace")
+Signed-off-by: James Burton <jamesburton@meta.com>
+Link: https://patch.msgid.link/20261210013223.3467998-2-jamesburton@meta.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+(cherry picked from commit f6e87caf0e30920d7397d6ce5792629e8cf3684b)
+[TL: adapt TUNSETLINK deny list context in 7.0 (without ARPHRD_MCTP)]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/net/tun.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/tun.c b/drivers/net/tun.c
+index d5fc3751a2a83..1de7c06883f7f 100644
+--- a/drivers/net/tun.c
++++ b/drivers/net/tun.c
+@@ -3280,7 +3280,9 @@ static long __tun_chr_ioctl(struct file *file, unsigned int cmd,
+ 			ret = -EBUSY;
+ 		} else if ((unsigned short)arg == ARPHRD_IEEE802154 ||
+ 			   (unsigned short)arg == ARPHRD_IEEE802154_MONITOR ||
+-			   (unsigned short)arg == ARPHRD_6LOWPAN) {
++			   (unsigned short)arg == ARPHRD_6LOWPAN ||
++			   (unsigned short)arg == ARPHRD_CAIF ||
++			   (unsigned short)arg == ARPHRD_INFINIBAND) {
+ 			ret = -EINVAL;
+ 		} else {
+ 			unsigned char addr_len = tun_get_addr_len(arg);
+-- 
+2.47.3
+
