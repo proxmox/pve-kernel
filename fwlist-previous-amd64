@@ -2587,6 +2587,7 @@ xe/bmg_huc.bin kernel/drivers/gpu/drm/xe/xe.ko
 xe/lnl_gsc_1.bin kernel/drivers/gpu/drm/xe/xe.ko
 xe/lnl_guc_70.bin kernel/drivers/gpu/drm/xe/xe.ko
 xe/lnl_huc.bin kernel/drivers/gpu/drm/xe/xe.ko
+xe/nvl_gsc_1.bin kernel/drivers/gpu/drm/xe/xe.ko
 xe/ptl_gsc_1.bin kernel/drivers/gpu/drm/xe/xe.ko
 xe/ptl_guc_70.bin kernel/drivers/gpu/drm/xe/xe.ko
 xe/ptl_huc.bin kernel/drivers/gpu/drm/xe/xe.ko
