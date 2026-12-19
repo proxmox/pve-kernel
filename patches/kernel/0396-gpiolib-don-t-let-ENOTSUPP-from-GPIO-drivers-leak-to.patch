@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+Date: Fri, 11 Dec 2026 11:14:09 +0100
+Subject: [PATCH] gpiolib: don't let -ENOTSUPP from GPIO drivers leak to
+ user-space
+
+Several GPIO drivers return the kernel-internal -ENOTSUPP from their
+direction and value callbacks. GPIO core passes it through unchanged and
+it ends up being returned to user-space via the character device or
+sysfs.
+
+Convert -ENOTSUPP to -EOPNOTSUPP in the gpiochip_*() callback wrappers.
+
+Cc: stable@vger.kernel.org
+Fixes: af0a33e26c1f ("GPIO: Add driver for 74xx-ICs with MMIO access")
+Fixes: 1736f75d35e4 ("gpio: aspeed: Add banks Y, Z, AA, AB and AC")
+Fixes: 380639c7cc78 ("gpio: add generic single-register fixed-direction GPIO driver")
+Fixes: 856ed97af5cf ("drivers: gpio: Add support for GPIOs over Moxtet bus")
+Fixes: 57e30e00bd5b ("gpio: tps65219: add GPIO support for TPS65219 PMIC")
+Fixes: 6219132cad6c ("gpio: pcie-idio-24: Use -ENOTSUPP consistently")
+Fixes: 8d1e84ab0176 ("gpio: regmap: Use -ENOTSUPP consistently")
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Link: https://patch.msgid.link/20261211-gpio-get-dir-no-warn-v2-1-6da3cbf3896f@oss.qualcomm.com
+Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+(cherry picked from commit 3dd6e974f19ac5b5503fb990daca848e2d9320af)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpio/gpiolib.c | 24 ++++++++++++++++++------
+ 1 file changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpio/gpiolib.c b/drivers/gpio/gpiolib.c
+index 570f0f7dafc2d..26a34643e7e59 100644
+--- a/drivers/gpio/gpiolib.c
++++ b/drivers/gpio/gpiolib.c
+@@ -418,6 +418,15 @@ bool gpiod_is_equal(const struct gpio_desc *desc, const struct gpio_desc *other)
+ }
+ EXPORT_SYMBOL_GPL(gpiod_is_equal);
+ 
++/*
++ * -ENOTSUPP is a kernel-internal error code that must not reach user-space.
++ * Some drivers return it from their callbacks so convert it to -EOPNOTSUPP.
++ */
++static int gpiochip_sanitize_errno(int ret)
++{
++	return ret == -ENOTSUPP ? -EOPNOTSUPP : ret;
++}
++
+ static int gpiochip_get_direction(struct gpio_chip *gc, unsigned int offset)
+ {
+ 	int ret;
+@@ -429,7 +438,7 @@ static int gpiochip_get_direction(struct gpio_chip *gc, unsigned int offset)
+ 
+ 	ret = gc->get_direction(gc, offset);
+ 	if (ret < 0)
+-		return ret;
++		return gpiochip_sanitize_errno(ret);
+ 
+ 	if (ret != GPIO_LINE_DIRECTION_OUT && ret != GPIO_LINE_DIRECTION_IN)
+ 		ret = -EBADE;
+@@ -2832,7 +2841,7 @@ static int gpiochip_direction_input(struct gpio_chip *gc, unsigned int offset)
+ 	if (ret > 0)
+ 		ret = -EBADE;
+ 
+-	return ret;
++	return gpiochip_sanitize_errno(ret);
+ }
+ 
+ static int gpiochip_direction_output(struct gpio_chip *gc, unsigned int offset,
+@@ -2849,7 +2858,7 @@ static int gpiochip_direction_output(struct gpio_chip *gc, unsigned int offset,
+ 	if (ret > 0)
+ 		ret = -EBADE;
+ 
+-	return ret;
++	return gpiochip_sanitize_errno(ret);
+ }
+ 
+ /**
+@@ -2940,7 +2949,7 @@ static int gpiochip_set(struct gpio_chip *gc, unsigned int offset, int value)
+ 	if (ret > 0)
+ 		ret = -EBADE;
+ 
+-	return ret;
++	return gpiochip_sanitize_errno(ret);
+ }
+ 
+ static int gpiod_direction_output_raw_commit(struct gpio_desc *desc, int value)
+@@ -3291,6 +3300,9 @@ static int gpiochip_get(struct gpio_chip *gc, unsigned int offset)
+ 
+ 	/* Make sure this is called after checking for gc->get(). */
+ 	ret = gc->get(gc, offset);
++	if (ret < 0)
++		return gpiochip_sanitize_errno(ret);
++
+ 	if (ret > 1) {
+ 		gpiochip_warn(gc,
+ 			"invalid return value from gc->get(): %d, consider fixing the driver\n",
+@@ -3360,7 +3372,7 @@ static int gpio_chip_get_multiple(struct gpio_chip *gc,
+ 		ret = gc->get_multiple(gc, mask, bits);
+ 		if (ret > 0)
+ 			return -EBADE;
+-		return ret;
++		return gpiochip_sanitize_errno(ret);
+ 	}
+ 
+ 	if (gc->get) {
+@@ -3731,7 +3743,7 @@ static int gpiochip_set_multiple(struct gpio_chip *gc,
+ 		if (ret > 0)
+ 			ret = -EBADE;
+ 
+-		return ret;
++		return gpiochip_sanitize_errno(ret);
+ 	}
+ 
+ 	/* set outputs if the corresponding mask bit is set */
+-- 
+2.47.3
+

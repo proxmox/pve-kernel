@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+Date: Fri, 11 Dec 2026 11:14:10 +0100
+Subject: [PATCH] Revert "gpiolib: remove redundant callback check"
+
+This reverts commit 471e998c0e31206ff0eac7202b2659698cf9b46e.
+
+It's become apparent that we cannot reliably provide the
+.get_direction() callback for all GPIO providers and external users of
+gpiod_get_direction() trigger kernel splats due to the WARN_ON() in
+gpiochip_get_directon().
+
+Restore the non-warning check in gpiod_get_direction(). Return -EOPNOTSUPP
+instead of the -ENOTSUPP used before, as the latter is a kernel-internal
+error code and can reach user-space via gpio-virtuser or gpio-shared-proxy.
+
+Cc: stable@vger.kernel.org
+Fixes: 471e998c0e31 ("gpiolib: remove redundant callback check")
+Reported-by: YuanZhe Liu <25031212351@stu.xidian.edu.cn>
+Closes: https://lore.kernel.org/all/20261205165253.4264-1-25031212351@stu.xidian.edu.cn/
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Link: https://patch.msgid.link/20261211-gpio-get-dir-no-warn-v2-2-6da3cbf3896f@oss.qualcomm.com
+Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+(cherry picked from commit e57842b1326c864a0d91c6bc8531496e8b70d948)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpio/gpiolib.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/gpio/gpiolib.c b/drivers/gpio/gpiolib.c
+index 26a34643e7e59..9cfc5f486f599 100644
+--- a/drivers/gpio/gpiolib.c
++++ b/drivers/gpio/gpiolib.c
+@@ -480,6 +480,9 @@ int gpiod_get_direction(struct gpio_desc *desc)
+ 	    test_bit(GPIOD_FLAG_IS_OUT, &flags))
+ 		return 0;
+ 
++	if (!guard.gc->get_direction)
++		return -EOPNOTSUPP;
++
+ 	ret = gpiochip_get_direction(guard.gc, offset);
+ 	if (ret < 0)
+ 		return ret;
+-- 
+2.47.3
+

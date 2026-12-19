@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhenwen Liang <zhenwenliang@google.com>
+Date: Mon, 30 Nov 2026 12:53:01 +0000
+Subject: [PATCH] mm/huge_memory: order the MMF_HUGE_ZERO_FOLIO test before the
+ huge_zero_folio load
+
+With CONFIG_PERSISTENT_HUGE_ZERO_FOLIO=n, mm_get_huge_zero_folio() tests
+MMF_HUGE_ZERO_FOLIO with a plain test_bit() and then loads
+huge_zero_folio, ordered only by a control dependency.
+
+A reader can see the flag set by another thread of the same mm and still
+load a stale huge_zero_folio value.
+
+If that value is NULL, the fault falls back to a normal page. But the
+stale value can also be an old huge zero folio that the shrinker has
+already freed:
+
+    faulting thread                 other CPUs
+    ===============                 ==========
+    loads huge_zero_folio early
+                                    shrinker frees that folio
+                                    sibling thread installs a new one
+                                    and sets MMF_HUGE_ZERO_FOLIO
+    sees MMF_HUGE_ZERO_FOLIO
+    maps the freed folio
+
+The faulting process then maps a freed page, through which it can
+read whatever data the page gets reused for.
+
+Add mm_flags_test_acquire() and use it for this test; it pairs with the
+full barrier of mm_flags_test_and_set().
+
+Fixes: 6fcb52a56ff6 ("thp: reduce usage of huge zero page's atomic counter")
+Cc: stable@vger.kernel.org
+Signed-off-by: Zhenwen Liang <zhenwenliang@google.com>
+Reviewed-by: Zi Yan <ziy@nvidia.com>
+Reviewed-by: David Hildenbrand (Arm) <david@kernel.org>
+Link: https://patch.msgid.link/20261130125301.211855-1-zhenwenliang@google.com
+Reviewed-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Reviewed-by: Baolin Wang <baolin.wang@linux.alibaba.com>
+[ david: adjust description ]
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+(cherry picked from commit 09462829c7cb71d458fe3214fbf169e15c031adf)
+[TL: adapt mm_get_huge_zero_folio() context in 7.0]
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ include/linux/mm.h | 5 +++++
+ mm/huge_memory.c   | 6 +++++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index 162265efce338..ad0ba142a4764 100644
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -879,6 +879,11 @@ static inline bool mm_flags_test(int flag, const struct mm_struct *mm)
+ 	return test_bit(flag, ACCESS_PRIVATE(&mm->flags, __mm_flags));
+ }
+ 
++static inline bool mm_flags_test_acquire(int flag, const struct mm_struct *mm)
++{
++	return test_bit_acquire(flag, ACCESS_PRIVATE(&mm->flags, __mm_flags));
++}
++
+ static inline bool mm_flags_test_and_set(int flag, struct mm_struct *mm)
+ {
+ 	return test_and_set_bit(flag, ACCESS_PRIVATE(&mm->flags, __mm_flags));
+diff --git a/mm/huge_memory.c b/mm/huge_memory.c
+index 5f7991e15cac8..4a0f3c2ea31d1 100644
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -305,7 +305,11 @@ struct folio *mm_get_huge_zero_folio(struct mm_struct *mm)
+ 	if (IS_ENABLED(CONFIG_PERSISTENT_HUGE_ZERO_FOLIO))
+ 		return huge_zero_folio;
+ 
+-	if (mm_flags_test(MMF_HUGE_ZERO_FOLIO, mm))
++	/*
++	 * Paired with the full barrier of mm_flags_test_and_set().
++	 * The flag implies huge_zero_folio is visible.
++	 */
++	if (mm_flags_test_acquire(MMF_HUGE_ZERO_FOLIO, mm))
+ 		return READ_ONCE(huge_zero_folio);
+ 
+ 	if (!get_huge_zero_folio())
+-- 
+2.47.3
+

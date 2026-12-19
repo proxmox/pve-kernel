@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Mason <mason@kernel.org>
+Date: Thu, 19 Nov 2026 18:29:39 +0000
+Subject: [PATCH] ovl: reject file handles with len below the header size
+
+Decoding an overlay file handle whose len is smaller than its header
+can cause out-of-bounds reads in ->fh_to_dentry() of the layer's fs.
+
+fb->len is the size of the header plus the real fid, and it comes from
+an exported file handle, an xattr or the name of an index entry.
+ovl_decode_real_fh() subtracts the header from it, so it can't be
+smaller than the header. But ovl_check_fb_len() only checks len against
+the size of the buffer, and btrfs, ceph and nilfs2 compare the negative
+fh_len that they get with a size_t:
+
+    ovl_decode_real_fh()
+      bytes = fb.len - offsetof(struct ovl_fb, fid)  = 20 - 21 = -1
+      exportfs_decode_fh(.., bytes >> 2, ..)         fh_len    = -1
+        ceph_fh_to_dentry()
+          fh_len < sizeof(*fh) / BYTES_PER_U32       false
+          __fh_to_dentry(sb, fh->ino)                past the buffer
+
+The fix used here is to treat a len below the header size as an invalid
+file handle.
+
+An index entry now fails the mount if its name, or the origin xattr
+that it is verified against, has such a len. It was kept or cleaned up
+as stale before. overlayfs never writes such a len.
+
+Fixes: a9d019573e88 ("ovl: lookup non-dir copy-up-origin by file handle")
+Cc: stable@vger.kernel.org
+Signed-off-by: Chris Mason <mason@kernel.org>
+Signed-off-by: Amir Goldstein <amir73il@gmail.com>
+(cherry picked from commit f2d8ec9e5f87a59a7ce8508f6a0db7c7b98560fe)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ fs/overlayfs/namei.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/fs/overlayfs/namei.c b/fs/overlayfs/namei.c
+index 9bc64e13368b7..9a80ffa7b28b3 100644
+--- a/fs/overlayfs/namei.c
++++ b/fs/overlayfs/namei.c
+@@ -96,7 +96,8 @@ static int ovl_acceptable(void *ctx, struct dentry *dentry)
+  */
+ int ovl_check_fb_len(struct ovl_fb *fb, int fb_len)
+ {
+-	if (fb_len < sizeof(struct ovl_fb) || fb_len < fb->len)
++	if (fb_len < sizeof(struct ovl_fb) || fb_len < fb->len ||
++	    fb->len < sizeof(struct ovl_fb))
+ 		return -EINVAL;
+ 
+ 	if (fb->magic != OVL_FH_MAGIC)
+-- 
+2.47.3
+
