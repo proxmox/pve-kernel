@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pierre-Eric Pelloux-Prayer <pierre-eric.pelloux-prayer@amd.com>
+Date: Wed, 4 Nov 2026 14:20:16 +0100
+Subject: [PATCH] drm/amdgpu: always clear stable_pstate_ctx in amdgpu_ctx_fini
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Even if the hardware is not available we should clear the pointer when
+the owning context is destroyed, otherwise nobody will be able to
+use this feature again.
+
+Reported-by: Sashiko-bot <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/patchset/20261029152000.22001-1-pierre-eric.pelloux-prayer@amd.com?part=5
+Signed-off-by: Pierre-Eric Pelloux-Prayer <pierre-eric.pelloux-prayer@amd.com>
+Reviewed-by: Christian König <christian.koenig@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 352c67a3ef800509c437b9a4ecec704c005bbddf)
+Cc: stable@vger.kernel.org
+(cherry picked from commit a4ceaff47cc753d1cba5ec6be2d870e312fc8142)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_ctx.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_ctx.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_ctx.c
+index 8a214140774b1..6d3e0b2897c0b 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_ctx.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_ctx.c
+@@ -430,15 +430,15 @@ static void amdgpu_ctx_fini(struct kref *ref)
+ 		}
+ 	}
+ 
+-	if (drm_dev_enter(adev_to_drm(adev), &idx)) {
+-		mutex_lock(&adev->pm.stable_pstate_ctx_lock);
+-		if (adev->pm.stable_pstate_ctx == ctx) {
++	mutex_lock(&adev->pm.stable_pstate_ctx_lock);
++	if (adev->pm.stable_pstate_ctx == ctx) {
++		if (drm_dev_enter(adev_to_drm(adev), &idx)) {
+ 			__amdgpu_ctx_set_stable_pstate(ctx, ctx->stable_pstate);
+-			adev->pm.stable_pstate_ctx = NULL;
++			drm_dev_exit(idx);
+ 		}
+-		mutex_unlock(&adev->pm.stable_pstate_ctx_lock);
+-		drm_dev_exit(idx);
++		adev->pm.stable_pstate_ctx = NULL;
+ 	}
++	mutex_unlock(&adev->pm.stable_pstate_ctx_lock);
+ 
+ 	kfree(ctx);
+ }
+-- 
+2.47.3
+

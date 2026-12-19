@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Date: Wed, 9 Dec 2026 14:26:25 -0800
+Subject: [PATCH] drm/i915/perf: Enable the stream before installing its fd
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Enable the stream before installing the fd. Once the fd is visible
+to userspace, file operations can run concurrently with this thread
+and they only take stream->lock, which is not held here. In
+particular, an I915_PERF_IOCTL_DISABLE racing with the middle of
+i915_perf_enable_locked() could clear stream->enabled and cancel a
+poll timer that has not been started yet, leaving the stream with
+enabled == false and the timer armed. Nothing would then cancel that
+timer before the stream is freed on release.
+
+Discovered using AI-assisted static analysis confirmed by Intel Product
+Security.
+
+Fixes: 2db609c01495 ("drm/i915/perf: Replace gt->perf.lock with stream->lock for file ops")
+Reported-by: Martin Hodo <martin.hodo@intel.com>
+Signed-off-by: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Reviewed-by: Shekhar Chauhan <shekhar.chauhan@intel.com>
+Link: https://patch.msgid.link/20261209222623.4080906-5-umesh.nerlige.ramappa@intel.com
+(cherry picked from commit ebc05515b3f1735896e8b4adb5bb8e6b523b70e3)
+Signed-off-by: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+(cherry picked from commit 164ea2714c8ce1b9c773866141d46ac2dede0f98)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/i915/i915_perf.c | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/i915/i915_perf.c b/drivers/gpu/drm/i915/i915_perf.c
+index 2820e8f0f7650..1d7bda736e71f 100644
+--- a/drivers/gpu/drm/i915/i915_perf.c
++++ b/drivers/gpu/drm/i915/i915_perf.c
+@@ -3900,15 +3900,25 @@ i915_perf_open_ioctl_locked(struct i915_perf *perf,
+ 	if (param->flags & I915_PERF_FLAG_FD_NONBLOCK)
+ 		f_flags |= O_NONBLOCK;
+ 
++	/*
++	 * Enable the stream before installing the fd. Once the fd is visible
++	 * to userspace, file operations can run concurrently with this thread
++	 * and they only take stream->lock, which is not held here. In
++	 * particular, an I915_PERF_IOCTL_DISABLE racing with the middle of
++	 * i915_perf_enable_locked() could clear stream->enabled and cancel a
++	 * poll timer that has not been started yet, leaving the stream with
++	 * enabled == false and the timer armed. Nothing would then cancel that
++	 * timer before the stream is freed on release.
++	 */
++	if (!(param->flags & I915_PERF_FLAG_DISABLED))
++		i915_perf_enable_locked(stream);
++
+ 	stream_fd = anon_inode_getfd("[i915_perf]", &fops, stream, f_flags);
+ 	if (stream_fd < 0) {
+ 		ret = stream_fd;
+-		goto err_flags;
++		goto err_enable;
+ 	}
+ 
+-	if (!(param->flags & I915_PERF_FLAG_DISABLED))
+-		i915_perf_enable_locked(stream);
+-
+ 	/* Take a reference on the driver that will be kept with stream_fd
+ 	 * until its release.
+ 	 */
+@@ -3916,6 +3926,8 @@ i915_perf_open_ioctl_locked(struct i915_perf *perf,
+ 
+ 	return stream_fd;
+ 
++err_enable:
++	i915_perf_disable_locked(stream);
+ err_flags:
+ 	if (stream->ops->destroy)
+ 		stream->ops->destroy(stream);
+-- 
+2.47.3
+

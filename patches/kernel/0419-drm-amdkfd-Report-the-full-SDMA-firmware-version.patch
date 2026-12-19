@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jesse Zhang <Jesse.Zhang@amd.com>
+Date: Mon, 7 Dec 2026 14:31:41 +0800
+Subject: [PATCH] drm/amdkfd: Report the full SDMA firmware version
+
+On Navi48, KFD topology truncates the SDMA firmware version from
+0x00798e96 to 0x8e96. Store the full 32-bit value returned by
+amdgpu_amdkfd_get_fw_version(). Use the same width for MEC and MEC2,
+which KFD reads through the same getter.
+
+v3: Also widen the MEC and MEC2 firmware version fields to 32 bits
+v4: Print firmware versions as unsigned in the PCI atomics diagnostic.
+
+Fixes: 5ade6c9c35a8 ("drm/amdkfd: Report SDMA firmware version in the topology")
+Reviewed-by: Felix Kuehling <felix.kuehling@amd.com>
+Signed-off-by: Jesse Zhang <Jesse.Zhang@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 9bf16f80de2226e6d797c6603fc9fc69e7fb1b05)
+Cc: stable@vger.kernel.org
+(cherry picked from commit 0241bc6db2207b2998b1d0b8a17e2f327dace167)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdkfd/kfd_device.c | 2 +-
+ drivers/gpu/drm/amd/amdkfd/kfd_priv.h   | 6 +++---
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdkfd/kfd_device.c b/drivers/gpu/drm/amd/amdkfd/kfd_device.c
+index 758b4bb90f9a0..11d2a55a74652 100644
+--- a/drivers/gpu/drm/amd/amdkfd/kfd_device.c
++++ b/drivers/gpu/drm/amd/amdkfd/kfd_device.c
+@@ -763,7 +763,7 @@ bool kgd2kfd_device_init(struct kfd_dev *kfd,
+ 	    (!kfd->device_info.no_atomic_fw_version ||
+ 	     kfd->mec_fw_version < kfd->device_info.no_atomic_fw_version)) {
+ 		dev_info(kfd_device,
+-			 "skipped device %x:%x, PCI rejects atomics %d<%d\n",
++			 "skipped device %x:%x, PCI rejects atomics %u<%u\n",
+ 			 kfd->adev->pdev->vendor, kfd->adev->pdev->device,
+ 			 kfd->mec_fw_version,
+ 			 kfd->device_info.no_atomic_fw_version);
+diff --git a/drivers/gpu/drm/amd/amdkfd/kfd_priv.h b/drivers/gpu/drm/amd/amdkfd/kfd_priv.h
+index 92db05db45a31..4227ad5b4b724 100644
+--- a/drivers/gpu/drm/amd/amdkfd/kfd_priv.h
++++ b/drivers/gpu/drm/amd/amdkfd/kfd_priv.h
+@@ -354,9 +354,9 @@ struct kfd_dev {
+ 	bool init_complete;
+ 
+ 	/* Firmware versions */
+-	uint16_t mec_fw_version;
+-	uint16_t mec2_fw_version;
+-	uint16_t sdma_fw_version;
++	uint32_t mec_fw_version;
++	uint32_t mec2_fw_version;
++	uint32_t sdma_fw_version;
+ 
+ 	/* CWSR */
+ 	bool cwsr_enabled;
+-- 
+2.47.3
+

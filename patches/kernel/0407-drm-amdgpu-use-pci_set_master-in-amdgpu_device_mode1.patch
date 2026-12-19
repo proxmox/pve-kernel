@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pierre-Eric Pelloux-Prayer <pierre-eric.pelloux-prayer@amd.com>
+Date: Wed, 4 Nov 2026 11:16:09 +0100
+Subject: [PATCH] drm/amdgpu: use pci_set_master in amdgpu_device_mode1_reset
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+It's explicitly disabled above but never re-enabled, assuming
+that amdgpu_device_load_pci_state would restore it. But if
+pci_clear_master was called before entering amdgpu_device_mode1_reset
+the saved state won't have the master status.
+
+Reported-by: Sashiko-bot <sashiko-bot@kernel.org>
+Closes: https://sashiko.dev/#/patchset/20261029152000.22001-1-pierre-eric.pelloux-prayer@amd.com?part=4
+Signed-off-by: Pierre-Eric Pelloux-Prayer <pierre-eric.pelloux-prayer@amd.com>
+Acked-by: Christian König <christian.koenig@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 51b21678741c2fde75f29b0ac6f349d5827bb2af)
+Cc: stable@vger.kernel.org
+(cherry picked from commit d7e6a3ceec26b4acc111947bb8f889096b14f597)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_device.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+index ef815dd543cbc..1794cec81a5ce 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+@@ -5865,6 +5865,10 @@ int amdgpu_device_mode1_reset(struct amdgpu_device *adev)
+ 	smp_mb();
+ 
+ 	amdgpu_device_load_pci_state(adev->pdev);
++
++	/* enable BM back */
++	pci_set_master(adev->pdev);
++
+ 	ret = amdgpu_psp_wait_for_bootloader(adev);
+ 	if (ret)
+ 		goto mode1_reset_failed;
+-- 
+2.47.3
+

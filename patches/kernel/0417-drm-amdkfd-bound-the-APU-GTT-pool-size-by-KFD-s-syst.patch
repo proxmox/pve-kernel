@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Priya Hosur <Priya.Hosur@amd.com>
+Date: Fri, 27 Nov 2026 13:12:11 +0530
+Subject: [PATCH] drm/amdkfd: bound the APU GTT pool size by KFD's system
+ memory limit
+
+With apu_prefer_gtt, KFD reports ttm_tt_pages_limit() as the local
+memory size, which HIP exposes as the device's total memory. TTM may
+legitimately be configured above physical memory, since it can swap
+buffers out, but KFD allocations are additionally bounded by
+kfd_mem_limit.max_system_mem_limit, which is derived from physical
+memory. KFD therefore advertises a pool it will never allocate from: on
+a Ryzen AI MAX+ 395 with 62 GiB RAM and ttm.pages_limit set to 80 GiB,
+HIP reports 80 GiB total while KFD caps allocations at 59.69 GiB, so
+applications sizing against a fraction of total fail.
+
+Report the smaller of the TTM limit and KFD's system memory limit, via a
+new amdgpu_amdkfd_system_mem_limit() accessor, rounded down to PAGE_SIZE
+since max_system_mem_limit is not necessarily page aligned while KFD
+allocations are. When no_system_mem_limit is set to allow overcommit,
+the TTM limit is reported unchanged. GTT and TTM sizing are not
+affected.
+
+Co-developed-by: Strahinja Stamenkovic <strahinja.stamenkovic@amd.com>
+Signed-off-by: Strahinja Stamenkovic <strahinja.stamenkovic@amd.com>
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Priya Hosur <Priya.Hosur@amd.com>
+Reviewed-by: Felix Kuehling <felix.kuehling@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 0406f7372fecac17eb33955de906eea3d1431aa3)
+Cc: stable@vger.kernel.org
+(cherry picked from commit 90bdd84ebe984e1f633c819c21e2c83dd1cec557)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c       | 15 +++++++++++++--
+ drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.h       |  6 ++++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c |  9 +++++++++
+ 3 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c
+index 46fc2631f64a2..69031f62e031e 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c
+@@ -478,6 +478,17 @@ uint32_t amdgpu_amdkfd_get_fw_version(struct amdgpu_device *adev,
+ 	return 0;
+ }
+ 
++/*
++ * Size of the GTT-backed pool reported on APUs. TTM may be configured above
++ * physical RAM, but KFD will not allocate beyond its system memory limit, so
++ * don't report more than that.
++ */
++static u64 amdgpu_amdkfd_gtt_pool_size(void)
++{
++	return ALIGN_DOWN(min((u64)ttm_tt_pages_limit() << PAGE_SHIFT,
++			      amdgpu_amdkfd_system_mem_limit()), PAGE_SIZE);
++}
++
+ void amdgpu_amdkfd_get_local_mem_info(struct amdgpu_device *adev,
+ 				      struct kfd_local_mem_info *mem_info,
+ 				      struct amdgpu_xcp *xcp)
+@@ -492,7 +503,7 @@ void amdgpu_amdkfd_get_local_mem_info(struct amdgpu_device *adev,
+ 			mem_info->local_mem_size_private =
+ 					KFD_XCP_MEMORY_SIZE(adev, xcp->id);
+ 	} else if (adev->apu_prefer_gtt) {
+-		mem_info->local_mem_size_public = (ttm_tt_pages_limit() << PAGE_SHIFT);
++		mem_info->local_mem_size_public = amdgpu_amdkfd_gtt_pool_size();
+ 		mem_info->local_mem_size_private = 0;
+ 	} else {
+ 		mem_info->local_mem_size_public = adev->gmc.visible_vram_size;
+@@ -826,7 +837,7 @@ u64 amdgpu_amdkfd_xcp_memory_size(struct amdgpu_device *adev, int xcp_id)
+ 		do_div(tmp, adev->xcp_mgr->num_xcp_per_mem_partition);
+ 		return ALIGN_DOWN(tmp, PAGE_SIZE);
+ 	} else if (adev->apu_prefer_gtt) {
+-		return (ttm_tt_pages_limit() << PAGE_SHIFT);
++		return amdgpu_amdkfd_gtt_pool_size();
+ 	} else {
+ 		return adev->gmc.real_vram_size;
+ 	}
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.h
+index 2765a21915722..c6d801e876bdf 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.h
+@@ -394,6 +394,7 @@ void amdgpu_amdkfd_release_notify(struct amdgpu_bo *bo);
+ void amdgpu_amdkfd_account_vram_pin(struct amdgpu_bo *bo, int xcp_id);
+ void amdgpu_amdkfd_account_vram_unpin(struct amdgpu_bo *bo, int xcp_id);
+ void amdgpu_amdkfd_reserve_system_mem(uint64_t size);
++u64 amdgpu_amdkfd_system_mem_limit(void);
+ #else
+ static inline
+ void amdgpu_amdkfd_gpuvm_init_mem_limits(void)
+@@ -420,6 +421,11 @@ static inline
+ void amdgpu_amdkfd_account_vram_unpin(struct amdgpu_bo *bo, int xcp_id)
+ {
+ }
++
++static inline u64 amdgpu_amdkfd_system_mem_limit(void)
++{
++	return U64_MAX;
++}
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_HSA_AMD_SVM)
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c
+index 8a4f74e56af33..a5df0587bcdb1 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c
+@@ -130,6 +130,15 @@ void amdgpu_amdkfd_gpuvm_init_mem_limits(void)
+ 		(kfd_mem_limit.max_ttm_mem_limit >> 20));
+ }
+ 
++/* Returns U64_MAX if the system memory limit is disabled or not yet set up. */
++u64 amdgpu_amdkfd_system_mem_limit(void)
++{
++	if (no_system_mem_limit || !kfd_mem_limit.max_system_mem_limit)
++		return U64_MAX;
++
++	return kfd_mem_limit.max_system_mem_limit;
++}
++
+ void amdgpu_amdkfd_reserve_system_mem(uint64_t size)
+ {
+ 	kfd_mem_limit.system_mem_used += size;
+-- 
+2.47.3
+

@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Himal Prasad Ghimiray <himal.prasad.ghimiray@intel.com>
+Date: Wed, 2 Dec 2026 17:22:02 +0530
+Subject: [PATCH] drm/xe/guc: Restore TDR timeout when resubmitting jobs after
+ GT reset
+
+xe_sched_tdr_queue_imm() permanently zeroes the scheduler timeout.
+Kernel queues survive a GT reset and have their jobs replayed, but the
+timeout is never restored, so the TDR fires on the replayed job
+immediately and burns its retry budget, eventually wedging the device.
+
+Recompute the timeout from the queue's sched_props before resubmitting
+jobs on kernel queues. Other queues that had their timeout zeroed are
+banned or killed and are not resubmitted, so leave them untouched.
+
+v2:
+- avoid xe_sched_reinit(), which is not available on stable kernels (Raag)
+- Restrict the restore to kernel queues so it cannot clobber the
+  immediate TDR of a concurrent userspace kill (Sashiko)
+
+Fixes: dd08ebf6c352 ("drm/xe: Introduce a new DRM driver for Intel GPUs")
+Reviewed-by: Matthew Brost <matthew.brost@intel.com>
+Reviewed-by: Stuart Summers <stuart.summers@intel.com>
+Link: https://patch.msgid.link/20261202115201.3232012-2-himal.prasad.ghimiray@intel.com
+Signed-off-by: Himal Prasad Ghimiray <himal.prasad.ghimiray@intel.com>
+(cherry picked from commit f0af5fd5278651128a6e64b810b9b0ccabddebab)
+Signed-off-by: Matthew Brost <matthew.brost@intel.com>
+(cherry picked from commit ddb375d2ea5fd9f4bc5ebc998a4b1372354bc8e6)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/xe/xe_guc_submit.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/xe/xe_guc_submit.c b/drivers/gpu/drm/xe/xe_guc_submit.c
+index efcb9bde859a4..3ee3a4fba12d6 100644
+--- a/drivers/gpu/drm/xe/xe_guc_submit.c
++++ b/drivers/gpu/drm/xe/xe_guc_submit.c
+@@ -1918,6 +1918,12 @@ static const struct xe_sched_backend_ops xe_sched_ops = {
+ 	.process_msg = guc_exec_queue_process_msg,
+ };
+ 
++static long guc_exec_queue_job_timeout(struct xe_exec_queue *q)
++{
++	return (q->vm && xe_vm_in_lr_mode(q->vm)) ? MAX_SCHEDULE_TIMEOUT :
++		msecs_to_jiffies(q->sched_props.job_timeout_ms);
++}
++
+ static int guc_exec_queue_init(struct xe_exec_queue *q)
+ {
+ 	struct xe_gpu_scheduler *sched;
+@@ -1944,8 +1950,7 @@ static int guc_exec_queue_init(struct xe_exec_queue *q)
+ 	for (i = 0; i < MAX_STATIC_MSG_TYPE; ++i)
+ 		INIT_LIST_HEAD(&ge->static_msgs[i].link);
+ 
+-	timeout = (q->vm && xe_vm_in_lr_mode(q->vm)) ? MAX_SCHEDULE_TIMEOUT :
+-		  msecs_to_jiffies(q->sched_props.job_timeout_ms);
++	timeout = guc_exec_queue_job_timeout(q);
+ 
+ 	err = alloc_guc_id(guc, q);
+ 	if (err)
+@@ -2571,6 +2576,9 @@ static void guc_exec_queue_start(struct xe_exec_queue *q)
+ 						     xe_lrc_ring_head(q->lrc[i]));
+ 			}
+ 		}
++		/* Only kernel queues survive a TDR with a zeroed timeout */
++		if (q->flags & EXEC_QUEUE_FLAG_KERNEL)
++			sched->base.timeout = guc_exec_queue_job_timeout(q);
+ 		xe_sched_resubmit_jobs(sched);
+ 	}
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Asad Kamal <asad.kamal@amd.com>
+Date: Wed, 9 Dec 2026 23:03:52 +0800
+Subject: [PATCH] drm/amd/pm: fix hwmon power1_input above 2147 W
+
+hwmon power1_input and power1_average return microwatts through an int,
+so values above 2147.48 W look like errors. Return the status separately
+and pass the value back through a u32.
+
+Fixes: a5600853167a ("drm/amd/pm: fix error flow in sensor fetching")
+Signed-off-by: Asad Kamal <asad.kamal@amd.com>
+Reviewed-by: Lijo Lazar <lijo.lazar@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 29d00aa47c46771fdbc2f4b970ea3eda830ef625)
+Cc: stable@vger.kernel.org
+(cherry picked from commit 8960ebedbee908a08dc1bf4484447423bc96e745)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/pm/amdgpu_pm.c | 31 ++++++++++++++++++------------
+ 1 file changed, 19 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/pm/amdgpu_pm.c b/drivers/gpu/drm/amd/pm/amdgpu_pm.c
+index 9c8695105413a..6ccb00cff04ff 100644
+--- a/drivers/gpu/drm/amd/pm/amdgpu_pm.c
++++ b/drivers/gpu/drm/amd/pm/amdgpu_pm.c
+@@ -3321,44 +3321,51 @@ static ssize_t amdgpu_hwmon_show_vddnb_label(struct device *dev,
+ }
+ 
+ static int amdgpu_hwmon_get_power(struct device *dev,
+-				  enum amd_pp_sensors sensor)
++				  enum amd_pp_sensors sensor, u32 *val)
+ {
+ 	struct amdgpu_device *adev = dev_get_drvdata(dev);
+ 	u32 query = 0;
+ 	int r;
+ 
++	if (!val)
++		return -EINVAL;
++
+ 	r = amdgpu_pm_get_sensor_generic(adev, sensor, (void *)&query);
+ 	if (r)
+ 		return r;
+ 
+ 	/* convert to microwatts */
+-	return query * 1000;
++	*val = query * 1000;
++
++	return 0;
+ }
+ 
+ static ssize_t amdgpu_hwmon_show_power_avg(struct device *dev,
+ 					   struct device_attribute *attr,
+ 					   char *buf)
+ {
+-	ssize_t val;
++	u32 val;
++	int r;
+ 
+-	val = amdgpu_hwmon_get_power(dev, AMDGPU_PP_SENSOR_GPU_AVG_POWER);
+-	if (val < 0)
+-		return val;
++	r = amdgpu_hwmon_get_power(dev, AMDGPU_PP_SENSOR_GPU_AVG_POWER, &val);
++	if (r)
++		return r;
+ 
+-	return sysfs_emit(buf, "%zd\n", val);
++	return sysfs_emit(buf, "%u\n", val);
+ }
+ 
+ static ssize_t amdgpu_hwmon_show_power_input(struct device *dev,
+ 					     struct device_attribute *attr,
+ 					     char *buf)
+ {
+-	ssize_t val;
++	u32 val;
++	int r;
+ 
+-	val = amdgpu_hwmon_get_power(dev, AMDGPU_PP_SENSOR_GPU_INPUT_POWER);
+-	if (val < 0)
+-		return val;
++	r = amdgpu_hwmon_get_power(dev, AMDGPU_PP_SENSOR_GPU_INPUT_POWER, &val);
++	if (r)
++		return r;
+ 
+-	return sysfs_emit(buf, "%zd\n", val);
++	return sysfs_emit(buf, "%u\n", val);
+ }
+ 
+ static ssize_t amdgpu_hwmon_show_power_cap_generic(struct device *dev,
+-- 
+2.47.3
+

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Date: Wed, 9 Dec 2026 14:26:26 -0800
+Subject: [PATCH] drm/i915/perf: Remove sysfs group on OA config idr_alloc()
+ failure
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+If idr_alloc() fails, the error path jumps to sysfs_err, which only drops
+metrics_lock and falls through to reg_err, where i915_oa_config_put()
+releases the last reference and frees the config. The sysfs group is
+never removed. Fix the error path so that sysfs group is also cleaned up.
+
+Discovered using AI-assisted static analysis confirmed by Intel Product
+Security.
+
+Fixes: f89823c21224 ("drm/i915/perf: Implement I915_PERF_ADD/REMOVE_CONFIG interface")
+Reported-by: Martin Hodo <martin.hodo@intel.com>
+Signed-off-by: Umesh Nerlige Ramappa <umesh.nerlige.ramappa@intel.com>
+Reviewed-by: Shekhar Chauhan <shekhar.chauhan@intel.com>
+Link: https://patch.msgid.link/20261209222623.4080906-6-umesh.nerlige.ramappa@intel.com
+(cherry picked from commit 508ef3a1c389c1e24eb9a96d673bc09297527d2c)
+Signed-off-by: Joonas Lahtinen <joonas.lahtinen@linux.intel.com>
+(cherry picked from commit cdf370cd9feb6407fd05af9b7161e6c931d3ba8d)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/i915/i915_perf.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/i915/i915_perf.c b/drivers/gpu/drm/i915/i915_perf.c
+index 1d7bda736e71f..7b722a33cb381 100644
+--- a/drivers/gpu/drm/i915/i915_perf.c
++++ b/drivers/gpu/drm/i915/i915_perf.c
+@@ -4728,7 +4728,7 @@ int i915_perf_add_config_ioctl(struct drm_device *dev, void *data,
+ 		drm_dbg(&perf->i915->drm,
+ 			"Failed to create sysfs entry for OA config\n");
+ 		err = oa_config->id;
+-		goto sysfs_err;
++		goto remove_sysfs;
+ 	}
+ 	id = oa_config->id;
+ 
+@@ -4738,6 +4738,8 @@ int i915_perf_add_config_ioctl(struct drm_device *dev, void *data,
+ 
+ 	return id;
+ 
++remove_sysfs:
++	sysfs_remove_group(perf->metrics_kobj, &oa_config->sysfs_metric);
+ sysfs_err:
+ 	mutex_unlock(&perf->metrics_lock);
+ reg_err:
+-- 
+2.47.3
+

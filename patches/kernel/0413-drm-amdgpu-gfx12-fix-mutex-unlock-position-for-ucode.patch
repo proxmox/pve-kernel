@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frank Min <Frank.Min@amd.com>
+Date: Thu, 3 Dec 2026 11:50:41 +0800
+Subject: [PATCH] drm/amdgpu/gfx12: fix mutex unlock position for ucode loading
+
+Reset the GRBM selection before dropping srbm_mutex.
+
+Signed-off-by: Frank Min <Frank.Min@amd.com>
+Reviewed-by: Alex Deucher <alexander.deucher@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 6c164f839a6984a2c578dfa9132758f2bc5d3c0f)
+Cc: stable@vger.kernel.org
+(cherry picked from commit f9506fd6caf5712891fbb401f2a57186ca2d3543)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c b/drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c
+index 7e739dad6a351..a390a0451dfe8 100644
+--- a/drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/gfx_v12_0.c
+@@ -2915,8 +2915,8 @@ static int gfx_v12_0_cp_compute_load_microcode_rs64(struct amdgpu_device *adev)
+ 		WREG32_SOC15(GC, 0, regCP_CPC_IC_BASE_HI,
+ 			     upper_32_bits(adev->gfx.mec.mec_fw_gpu_addr));
+ 	}
+-	mutex_unlock(&adev->srbm_mutex);
+ 	soc24_grbm_select(adev, 0, 0, 0, 0);
++	mutex_unlock(&adev->srbm_mutex);
+ 
+ 	/* Trigger an invalidation of the L1 instruction caches */
+ 	tmp = RREG32_SOC15(GC, 0, regCP_MEC_DC_OP_CNTL);
+-- 
+2.47.3
+

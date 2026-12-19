@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Priya Hosur <Priya.Hosur@amd.com>
+Date: Fri, 27 Nov 2026 13:12:11 +0530
+Subject: [PATCH] drm/amdkfd: bound APU available memory by host available
+ memory
+
+On APUs where the VRAM carve-out is smaller than GTT (apu_prefer_gtt),
+KFD serves VRAM allocations from GTT, which is ordinary system memory.
+amdgpu_amdkfd_get_available_memory() then reports the minimum of the
+static KFD system limit, the TTM limit and the XCP size, each reduced
+only by KFD's own allocations. Memory used by the rest of the system is
+never subtracted, so AMDKFD_IOC_AVAILABLE_MEMORY, and hipMemGetInfo() on
+top of it, overstates what can be allocated.
+
+On a Ryzen AI MAX+ 395 (gfx1151, 62 GiB RAM, ttm.pages_limit 80 GiB)
+with 40 GiB held by another process, hipMemGetInfo() reports 59.67 GiB
+free while MemAvailable is 20.39 GiB. Applications that size buffers
+from it (e.g. a KV cache) overcommit and, without swap, trigger the OOM
+killer instead of failing cleanly.
+
+Bound the reported value by si_mem_available() when apu_prefer_gtt is
+set, unless no_system_mem_limit is set, which explicitly allows KFD to
+overcommit system memory. si_mem_available() includes reclaimable page
+cache, so this does not under-report on an idle system.
+
+Apply the bound in amdgpu_amdkfd_get_available_memory() rather than in
+__get_available_memory(), which is also used by the allocation path for
+is_app_apu. Allocation limits are unchanged; only the reported value is
+affected.
+
+Co-developed-by: Strahinja Stamenkovic <strahinja.stamenkovic@amd.com>
+Signed-off-by: Strahinja Stamenkovic <strahinja.stamenkovic@amd.com>
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Priya Hosur <Priya.Hosur@amd.com>
+Reviewed-by: Felix Kuehling <felix.kuehling@amd.com>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 04b6dfda4dd6df2f6f55e5f28ea6d4412a318d0a)
+Cc: stable@vger.kernel.org
+(cherry picked from commit 3f0f7c8ddb4b2a0c3ab50b0badb225f268848882)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c
+index aa7f7130bd609..8a4f74e56af33 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd_gpuvm.c
+@@ -1736,6 +1736,16 @@ size_t amdgpu_amdkfd_get_available_memory(struct amdgpu_device *adev,
+ 					   adev->kfd.vram_used_aligned[xcp_id]);
+ 	spin_unlock(&kfd_mem_limit.mem_limit_lock);
+ 
++	/*
++	 * In GTT mode, KFD allocations are backed by ordinary system pages, so
++	 * memory used elsewhere on the host is not available to the GPU either.
++	 * KFD only tracks its own usage, so also bound the reported value by the
++	 * host's available memory. This affects reporting only, not the limits.
++	 */
++	if (adev->apu_prefer_gtt && !no_system_mem_limit)
++		available = min_t(size_t, available,
++				  (size_t)si_mem_available() << PAGE_SHIFT);
++
+ 	return available;
+ }
+ 
+-- 
+2.47.3
+

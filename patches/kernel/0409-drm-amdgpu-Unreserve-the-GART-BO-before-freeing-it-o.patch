@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Suyuan Wang <stevewong@hust.edu.cn>
+Date: Wed, 9 Dec 2026 15:21:02 +0000
+Subject: [PATCH] drm/amdgpu: Unreserve the GART BO before freeing it on bind
+ failure
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When amdgpu_ttm_alloc_gart() fails in amdgpu_gart_table_ram_alloc(),
+the code calls amdgpu_gart_table_ram_free() while the BO is still
+reserved:
+
+	ret = amdgpu_ttm_alloc_gart(&adev->gart.bo->tbo);
+	if (ret)
+		amdgpu_gart_table_ram_free(adev);
+	amdgpu_bo_unreserve(bo);
+
+	return 0;
+
+amdgpu_gart_table_ram_free() reserves the same BO again, so it waits
+for a reservation that the current task already holds. If the wait is
+interrupted and the cleanup returns, amdgpu_gart_table_ram_alloc()
+still returns success although adev->gart.bo has been cleared, and
+gmc_v9_0_sw_init() goes on without the GART table.
+
+Unreserve the BO before calling amdgpu_gart_table_ram_free(), and return
+the error from amdgpu_ttm_alloc_gart() instead of reporting success.
+
+Found with a static analysis tool and checked by hand.
+
+Fixes: c9a502e981a9 ("drm/amdgpu: Allocate GART table in RAM for AMD APU")
+Reviewed-by: Christian König <christian.koenig@amd.com>
+Co-developed-by: Kaixuan Li <kaixuan.li@ntu.edu.sg>
+Signed-off-by: Kaixuan Li <kaixuan.li@ntu.edu.sg>
+Signed-off-by: Suyuan Wang <stevewong@hust.edu.cn>
+Signed-off-by: Alex Deucher <alexander.deucher@amd.com>
+(cherry picked from commit 48eb459a6cefb85e6249c47a16bc1813373dc30c)
+Cc: stable@vger.kernel.org
+(cherry picked from commit 5bd2651fba5ad2af520c55e02b6fbf9ed06ac53c)
+Signed-off-by: Thomas Lamprecht <t.lamprecht@proxmox.com>
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_gart.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_gart.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_gart.c
+index c4c21dbbbdbf8..614c112062e81 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_gart.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_gart.c
+@@ -200,11 +200,11 @@ int amdgpu_gart_table_ram_alloc(struct amdgpu_device *adev)
+ 	adev->gart.ptr = page_to_virt(p);
+ 	/* Make GART table accessible in VMID0 */
+ 	ret = amdgpu_ttm_alloc_gart(&adev->gart.bo->tbo);
++	amdgpu_bo_unreserve(bo);
+ 	if (ret)
+ 		amdgpu_gart_table_ram_free(adev);
+-	amdgpu_bo_unreserve(bo);
+ 
+-	return 0;
++	return ret;
+ 
+ error_resv:
+ 	amdgpu_bo_unreserve(bo);
+-- 
+2.47.3
+
