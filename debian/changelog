@@ -1,3 +1,95 @@
+proxmox-kernel-7.0 (7.0.14-36) trixie; urgency=medium
+
+  * update sources to Ubuntu-7.0.0-58.58, incorporating the upstream stable
+    updates up to v7.3.9 and v6.18.68 with additional driver, subsystem, and
+    stability fixes beyond the security fixes already carried in earlier
+    releases.
+
+  * virtualization, KVM, Hyper-V, TUN/TAP, veth: validate FF-A endpoint memory
+    access descriptor offsets in arm64 pKVM (CVE-2026-145929), fix Hyper-V
+    mshv overlay teardown, root-partition PCI/MSI IRQ retriggering, VMBus
+    dynamic ID races, util probe cleanup, mshv_vtl pending-work races, and
+    Hyper-V PCI legacy INTx reads, harden TUN/TAP against invalid CAIF and
+    InfiniBand link types, non-user-backed io_uring fixed-buffer writes in
+    NAPI frags mode, virtio header padding validation bugs, and zero-copy
+    copy-length overruns on short frames, and fix veth NAPI notification
+    ordering and in-flight XDP teardown races with GRO enabled.
+
+  * networking, TCP, TLS, MPTCP, XSK, net/sched: prevent IPv4 ICMP errors from
+    matching IPv6-only sockets and fix IPv4/IPv6 type confusion in TCP early
+    demux, fall back to copying when TCP spliced sends hit the folio refcount
+    limit (preventing NVMe-TCP write corruption), fix TCP receive-buffer
+    divide-by-zero, switch TCP metrics hashing to SipHash to close a remote
+    client-address infoleak, keep VRF/l3mdev bindings consistent across
+    bind()/listen()/connect(), fix TCP MTU probing on zerocopy and devmem
+    buffers, and reset inherited congestion-control state on child sockets and
+    route changes; fix a TLS software-fallback length underflow panic on short
+    records and nine MPTCP stall, teardown, SYN-cookie listener, and
+    TCP-fallback stream-corruption bugs; move AF_XDP zero-copy multi-buffer
+    shared info out of userspace-writable UMEM into kernel memory and fix
+    AF_XDP buffer reuse, skb sizing, and Intel XSk packet-copy length bugs;
+    and fix macvlan and MACsec conntrack double-frees on cloned frames, VLAN
+    MACsec offload handling, encapsulated fraglist GRO and UDP/SCTP GSO
+    segment lengths, multicast routing use-after-free, tc rate-estimator and
+    flower indev RCU bugs, taprio scheduling races, AF_PACKET splice
+    over-reporting with TX rings, empty IGMPv3/MLDv2 reports, IOAM6 BIG TCP
+    insertion, PPPoX handoff draining, and TIPC bugs.
+
+  * NIC drivers: fix Mellanox mlx5e XDP feature locking during eswitch
+    legacy/switchdev profile switches, fix Broadcom bnxt_en TX queue 0 BQL
+    resets when stopping XDP rings, unused AGG ring allocation on queue
+    restarts, and in-flight XDP_TX fragment leaks when freeing TX rings, and
+    fix Intel idpf IRQ name leaks, link-event handling during removal, and PTP
+    teardown ordering on init failure.
+
+  * storage, block, iomap, overlayfs, kernfs, VFS: drop block-device holder
+    claims immediately when a read-only device rejects a write open, restrict
+    iomap direct-I/O polling to single-bio requests so multi-bio io_uring
+    IOPOLL writes do not hang, and stop reporting killed-task -EINTR as
+    direct-I/O errors to fanotify; in overlayfs, reject file handles shorter
+    than the overlay header, require ownership or CAP_FOWNER before modifying
+    system.* xattrs, and fix revalidation of disconnected lower dentries,
+    lower idmap comparison for container mounts with index=on or
+    nfs_export=on, and unsupported atomic-write statx reporting; and hold the
+    inode lock while building fsverity Merkle trees, clamp splice_to_socket()
+    lengths and clear FMODE_NOWAIT for io_uring splice and sendfile, fix
+    writeback root-bdi pinning during umount, lease read-count ordering,
+    symlink counting on lookup restarts, autofs expiry races, five
+    kernfs/sysfs node activation, RCU-freeing, ID-wrap, and mmap removal
+    races, and ntfs3 SEEK_DATA/SEEK_HOLE on WOF compressed and deduplicated
+    files.
+
+  * core, memory management, tracing, uprobes, GPIO, hardware monitoring:
+    order the MMF_HUGE_ZERO_FOLIO check with acquire semantics so weakly
+    ordered CPUs cannot map a freed huge zero folio, parent idle tasks to
+    init_task instead of a PID 1 thread that may exit, prevent taskstats
+    use-after-free on reaped thread-group leaders, fix arm64 PIDFD_GET_INFO
+    ppid races on reaped tasks, and reject bare initrd/initrdmem boot
+    parameters without '=' to prevent early-boot crashes; fix tracing
+    event-probe double-frees on registration failure, kexec_file_load syscall
+    tracepoint arguments, 32-bit uprobes offset truncation and VMA aliasing,
+    and Intel IAA crypto cache-control flag checks; bound GPIO chip ID
+    allocations, hold a gpio_device reference under SRCU in ACPI wake IRQ
+    lookups, prevent out-of-bounds reads in the gpiolib array set fastpath,
+    and sanitize internal -ENOTSUPP errors and gpiod_get_direction() warnings;
+    and fix hwmon core sysfs permission callbacks alongside lm93, adm1029,
+    max6639, and adt7462 sensor driver bugs.
+
+  * GPU: stop drm_crtc_wait_one_vblank() waiting after vblank is turned off
+    during suspend or GPU reset, fix Intel i915 perf stream fd-install races
+    and OA config sysfs cleanup on error, fix Intel xe GuC TDR timeout
+    restoration after GT reset, crash-dump chunk overruns, and 16 KiB GuC log
+    snapshot sizing, fix AMD amdkfd inherited /dev/kfd fd crashes and
+    secondary context eviction across execve(), bound AMD APU available memory
+    and GTT pool sizes by host memory limits, fix AMD amdgpu userptr checks,
+    mode-1 reset PCI bus mastering, stable_pstate_ctx and ring backup cleanup,
+    GART BO unreserve ordering, DMCUB debugfs bounds, GFX11/GFX12/GFX12.1
+    ucode mutex unlocking, MES pipe selection, SDMA firmware version
+    reporting, and hwmon power reporting above 2147 W, and fix nouveau
+    Hopper/Blackwell and GSP-RM BAR flush ordering.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sat, 19 Dec 2026 09:37:46 +0100
+
 proxmox-kernel-7.0 (7.0.14-35) trixie; urgency=medium
 
   * virtualization, x86, arm64, Xen: make x86 SafeRET speculation mitigation
